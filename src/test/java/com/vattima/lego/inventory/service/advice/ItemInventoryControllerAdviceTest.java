@@ -44,6 +44,20 @@ class ItemInventoryControllerAdviceTest {
     }
 
     @Test
+    void catalogLinkRuleReturnsConflictWithTheReason() {
+        ResponseEntity<ApiErrorResponse> response = advice.catalogLinkRuleHandler(
+                new io.legohunter.data.dao.CatalogLinkRuleException("Item 202 has no link to catalog item 9, so that link cannot be made primary"));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getErrors()).singleElement()
+                .satisfies(error -> {
+                    assertThat(error.getCode()).isEqualTo("CATALOG_LINK_RULE");
+                    assertThat(error.getMessage()).contains("has no link to catalog item 9");
+                });
+    }
+
+    @Test
     void validationExceptionReturnsStructuredBusinessRuleError() {
         ResponseEntity<ApiErrorResponse> response = advice.validationExceptionHandler(new ValidationException("Nope"), null);
 

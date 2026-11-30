@@ -214,6 +214,17 @@ class ItemInventoryControllerTest {
     }
 
     @Test
+    void makeCatalogLinkPrimaryDelegatesToService() {
+        ItemInventory inventory = new ItemInventory();
+        when(itemInventoryService.makeCatalogLinkPrimary(202, 9)).thenReturn(inventory);
+
+        ResponseEntity<ItemInventory> response = controller().makeCatalogLinkPrimary(202, 9);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody()).isSameAs(inventory);
+    }
+
+    @Test
     void updateSaleIntentDelegatesToService() {
         SaleIntentUpdateRequest request = SaleIntentUpdateRequest.builder().saleIntentCode("UNDECIDED").build();
         ItemInventory inventory = new ItemInventory();
