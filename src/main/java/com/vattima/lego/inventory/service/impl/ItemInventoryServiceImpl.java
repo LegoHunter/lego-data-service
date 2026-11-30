@@ -478,41 +478,46 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private List<Payment> toPayments(List<PaymentRequest> payments) {
         return payments.stream()
                 .map(paymentRequest -> {
-                    validatePaymentExchangeRate(paymentRequest);
+                    TransactionCurrencyRules.PaymentLine complete = complete(paymentRequest);
                     PaymentPlatform paymentPlatform = paymentPlatformDao
                             .findPaymentPlatformByName(paymentRequest.getPaymentPlatformName())
                             .orElseThrow(() -> new ValidationException("Payment platform was not found: " + paymentRequest.getPaymentPlatformName()));
-                    return toPayment(paymentRequest, paymentPlatform);
+                    return toPayment(paymentRequest, complete, paymentPlatform);
                 })
                 .toList();
     }
 
     private Payment toPayment(PaymentRequest paymentRequest) {
-        validatePaymentExchangeRate(paymentRequest);
+        TransactionCurrencyRules.PaymentLine complete = complete(paymentRequest);
         PaymentPlatform paymentPlatform = paymentPlatformDao
                 .findPaymentPlatformByName(paymentRequest.getPaymentPlatformName())
                 .orElseThrow(() -> new ValidationException("Payment platform was not found: " + paymentRequest.getPaymentPlatformName()));
-        return toPayment(paymentRequest, paymentPlatform);
+        return toPayment(paymentRequest, complete, paymentPlatform);
     }
 
-    private Payment toPayment(PaymentRequest paymentRequest, PaymentPlatform paymentPlatform) {
+    /**
+     * A payment is stored with both its rate and the amount it settled. The request may leave one of them
+     * out; {@link TransactionCurrencyRules#complete} computes it, or refuses a payment that contradicts itself.
+     */
+    private TransactionCurrencyRules.PaymentLine complete(PaymentRequest paymentRequest) {
+        return TransactionCurrencyRules.complete(
+                new TransactionCurrencyRules.PaymentLine(paymentRequest.getCurrencyCode(),
+                        paymentRequest.getSellerCurrencyCode(), paymentRequest.getExchangeRate(),
+                        paymentRequest.getAmount(), paymentRequest.getSellerAmount()));
+    }
+
+    private Payment toPayment(PaymentRequest paymentRequest, TransactionCurrencyRules.PaymentLine complete,
+                              PaymentPlatform paymentPlatform) {
         return Payment.builder()
                 .paymentDate(paymentRequest.getPaymentDate())
                 .currencyCode(paymentRequest.getCurrencyCode())
                 .sellerCurrencyCode(paymentRequest.getSellerCurrencyCode())
-                .exchangeRate(paymentRequest.getExchangeRate())
+                .exchangeRate(complete.exchangeRate())
                 .amount(paymentRequest.getAmount())
+                .sellerAmount(complete.sellerAmount())
                 .paymentPlatformId(paymentPlatform.getPaymentPlatformId())
                 .paymentPlatformTransactionId(paymentRequest.getPaymentPlatformTransactionId())
                 .build();
-    }
-
-    /** The rate is never filled in for the caller: 1 for one currency must be sent too (HOMELAB-130). */
-    private void validatePaymentExchangeRate(PaymentRequest paymentRequest) {
-        if (paymentRequest.getExchangeRate() == null) {
-            throw new ValidationException("exchangeRate is required on every payment: 1 when the transaction uses "
-                    + "one currency, otherwise the units of the other currency per 1 USD");
-        }
     }
 
     private AddItemInventoryResponse readBackTransactionTree(Long transactionId) {
@@ -691,7 +696,8 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
                         .toList(),
                 payments.stream()
                         .map(payment -> new TransactionCurrencyRules.PaymentLine(payment.getCurrencyCode(),
-                                payment.getSellerCurrencyCode(), payment.getExchangeRate(), payment.getAmount()))
+                                payment.getSellerCurrencyCode(), payment.getExchangeRate(), payment.getAmount(),
+                                payment.getSellerAmount()))
                         .toList());
     }
 }

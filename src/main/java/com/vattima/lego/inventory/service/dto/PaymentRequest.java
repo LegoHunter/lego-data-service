@@ -32,12 +32,24 @@ public class PaymentRequest {
     @ValueOfEnum(enumClass = CurrencyCode.class)
     private String sellerCurrencyCode;
 
+    /**
+     * Units of the other currency per 1 USD. Optional: 1 is assumed on a payment made and received in USD, and
+     * a payment that converts may give {@link #sellerAmount} instead, from which the rate is computed.
+     */
     @DecimalMin(value = "0.00001", message = "Must be greater than 0")
     private BigDecimal exchangeRate;
 
+    /** What was paid, in {@link #currencyCode}. */
     @NotNull
     @DecimalMin(value = "0.00", message = "Must be greater than or equal to 0")
     private BigDecimal amount;
+
+    /**
+     * What the payment settled in {@link #sellerCurrencyCode}, as the statement or invoice shows it: 7720.00 for
+     * a card charge of 987.32 USD that paid 7,720 DKK. Optional when both currencies are the same.
+     */
+    @DecimalMin(value = "0.00", message = "Must be greater than or equal to 0")
+    private BigDecimal sellerAmount;
 
     @NotBlank
     @PaymentPlatformExists
