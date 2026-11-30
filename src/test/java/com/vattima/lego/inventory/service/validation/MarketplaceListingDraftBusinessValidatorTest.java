@@ -73,6 +73,26 @@ class MarketplaceListingDraftBusinessValidatorTest {
     }
 
     @Test
+    void aWoodenToyIsNotReadyForBricklinkWithOrWithoutASecondaryBricklinkLink() {
+        ItemInventoryExternalCatalogItem woodenEntry = ItemInventoryExternalCatalogItem.builder()
+                .externalCatalogItemId(7001)
+                .primary(true)
+                .externalCatalogItem(io.legohunter.data.dto.ExternalCatalogItem.builder()
+                        .externalCatalogItemId(7001)
+                        .externalServiceId(io.legohunter.data.dto.ExternalService.Service.LEGO.getExternalServiceId())
+                        .build())
+                .build();
+
+        for (Set<ItemInventoryExternalCatalogItem> links : List.of(
+                Set.of(woodenEntry),
+                Set.of(woodenEntry, bricklinkCatalogLink(303, false)))) {
+            assertThat(validator.hardBlockers(inventory("SELLABLE", "AVAILABLE", true), "BRICKLINK", links, null, null, properties))
+                    .extracting("code")
+                    .contains("MISSING_PRIMARY_BRICKLINK_CATALOG_LINK");
+        }
+    }
+
+    @Test
     void hardBlockersDetectsInvalidUnitPriceAndMissingNonProdBricklinkDetails() {
         List<MarketplaceListingReadinessIssue> blockers = validator.hardBlockers(
                 inventory("SELLABLE", "AVAILABLE", true),

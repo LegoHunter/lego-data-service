@@ -1,6 +1,7 @@
 package com.vattima.lego.inventory.service.impl;
 
 import com.vattima.lego.inventory.service.dto.SeedSourceRequest;
+import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import com.vattima.lego.inventory.service.validation.SeedSourceIntakeGuard;
 import io.legohunter.data.dao.ItemInventorySeedSourceDao;
 import io.legohunter.data.dto.ItemInventorySeedSource;
@@ -19,7 +20,6 @@ import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.validation.InventoryAcquisitionBusinessValidator;
 import io.legohunter.data.dao.ConditionDao;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventorySaleIntentDao;
@@ -72,7 +72,7 @@ import static org.mockito.Mockito.when;
 class ItemInventoryServiceImplTest {
 
     @Mock private ConditionDao conditionDao;
-    @Mock private ExternalCatalogItemDao externalCatalogItemDao;
+    @Mock private CatalogIdentityResolver catalogIdentityResolver;
     @Mock private ItemInventoryDao itemInventoryDao;
     @Mock private ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
     @Mock private ItemInventorySaleIntentDao itemInventorySaleIntentDao;
@@ -89,6 +89,11 @@ class ItemInventoryServiceImplTest {
 
     @InjectMocks
     private ItemInventoryServiceImpl service;
+
+    private static final CatalogIdentityResolver.CatalogIdentity BRICKLINK_1234 = new CatalogIdentityResolver.CatalogIdentity(
+            ExternalCatalogItem.builder().externalCatalogItemId(42).externalServiceId(2).externalItemKey("1234-1").build(), null);
+    /** What the resolver answers for every item of a request. */
+    private CatalogIdentityResolver.CatalogIdentity identity = BRICKLINK_1234;
 
     @Test
     void addItemInventoryCreatesCompletePrivateAcquisitionTree() {
@@ -156,8 +161,7 @@ class ItemInventoryServiceImplTest {
                 .thenReturn(Optional.of(TransactionPlatform.builder().transactionPlatformId(7).transactionPlatformName("BrickLink").build()));
         when(paymentPlatformDao.findPaymentPlatformByName("PayPal"))
                 .thenReturn(Optional.of(PaymentPlatform.builder().paymentPlatformId(8).paymentPlatformName("PayPal").build()));
-        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(2, "1234-1"))
-                .thenReturn(Optional.of(ExternalCatalogItem.builder().externalCatalogItemId(42).externalItemKey("1234-1").build()));
+        when(catalogIdentityResolver.resolve(any(ItemInventoryRequest.class))).thenAnswer(invocation -> identity);
         when(conditionDao.findByConditionCode("N")).thenReturn(Optional.of(Condition.builder().conditionId(1).conditionCode("N").build()));
         when(conditionDao.findByConditionCode("G")).thenReturn(Optional.of(Condition.builder().conditionId(2).conditionCode("G").build()));
         doAnswer(invocation -> {
@@ -258,23 +262,51 @@ class ItemInventoryServiceImplTest {
     }
 
     @Test
-    void addItemInventoryRejectsMissingCatalogItem() {
+    void addItemInventoryRejectsAnUnknownCatalogEntryBeforeAnyWrites() {
         AddItemInventoryRequest request = acquisitionRequest();
-
-        when(transactionPlatformDao.findTransactionPlatformByName("BrickLink"))
-                .thenReturn(Optional.of(TransactionPlatform.builder().transactionPlatformId(7).transactionPlatformName("BrickLink").build()));
-        when(paymentPlatformDao.findPaymentPlatformByName("PayPal"))
-                .thenReturn(Optional.of(PaymentPlatform.builder().paymentPlatformId(8).paymentPlatformName("PayPal").build()));
-        doAnswer(invocation -> {
-            Transactions transaction = invocation.getArgument(0);
-            transaction.setTransactionId(101L);
-            return null;
-        }).when(transactionsDao).insert(any(Transactions.class));
-        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(2, "1234-1")).thenReturn(Optional.empty());
+        when(catalogIdentityResolver.resolve(request.getInventoryItems().getFirst()))
+                .thenThrow(new ValidationException("BrickLink catalog item was not found for itemNumber 1234-1"));
 
         assertThatThrownBy(() -> service.addItemInventory(request))
                 .isInstanceOf(ValidationException.class)
                 .hasMessage("BrickLink catalog item was not found for itemNumber 1234-1");
+
+        verifyNoInteractions(transactionsDao, itemInventoryDao, itemInventoryExternalCatalogItemDao, paymentDao, transactionCostDao);
+    }
+
+    @Test
+    void addItemInventoryLinksAWoodenToyToItsEntryAsPrimaryAndItsBricklinkItemAsSecondary() {
+        AddItemInventoryRequest request = acquisitionRequest();
+        ItemInventoryRequest toy = request.getInventoryItems().getFirst();
+        toy.setCatalogServiceCode("LEGO");
+        toy.setItemNumber("330-ferry-1957");
+        toy.setSecondaryBricklinkItemNumber("330");
+        stubThroughPaymentConversion();
+        identity = new CatalogIdentityResolver.CatalogIdentity(
+                ExternalCatalogItem.builder().externalCatalogItemId(7001).externalServiceId(1).externalItemKey("330-ferry-1957").build(),
+                ExternalCatalogItem.builder().externalCatalogItemId(42).externalServiceId(2).externalItemKey("330").build());
+        when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
+
+        service.addItemInventory(request);
+
+        org.mockito.InOrder links = org.mockito.Mockito.inOrder(itemInventoryExternalCatalogItemDao);
+        links.verify(itemInventoryExternalCatalogItemDao).insert(ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202).externalCatalogItemId(7001).primary(true).build());
+        links.verify(itemInventoryExternalCatalogItemDao).insert(ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202).externalCatalogItemId(42).primary(false).build());
+    }
+
+    @Test
+    void addItemInventoryWritesOnlyThePrimaryLinkWhenNoSecondIsNamed() {
+        AddItemInventoryRequest request = acquisitionRequest();
+        stubThroughPaymentConversion();
+        when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
+
+        service.addItemInventory(request);
+
+        verify(itemInventoryExternalCatalogItemDao).insert(ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202).externalCatalogItemId(42).primary(true).build());
+        verify(itemInventoryExternalCatalogItemDao, org.mockito.Mockito.times(1)).insert(any());
     }
 
     @Test
@@ -473,8 +505,7 @@ class ItemInventoryServiceImplTest {
                 .thenReturn(Optional.of(TransactionPlatform.builder().transactionPlatformId(7).transactionPlatformName("BrickLink").build()));
         when(paymentPlatformDao.findPaymentPlatformByName("PayPal"))
                 .thenReturn(Optional.of(PaymentPlatform.builder().paymentPlatformId(8).paymentPlatformName("PayPal").build()));
-        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(2, "1234-1"))
-                .thenReturn(Optional.of(ExternalCatalogItem.builder().externalCatalogItemId(42).externalItemKey("1234-1").build()));
+        when(catalogIdentityResolver.resolve(any(ItemInventoryRequest.class))).thenAnswer(invocation -> identity);
         when(conditionDao.findByConditionCode("N")).thenReturn(Optional.empty());
         doAnswer(invocation -> {
             Transactions transaction = invocation.getArgument(0);
@@ -856,8 +887,7 @@ class ItemInventoryServiceImplTest {
                 .thenReturn(Optional.of(TransactionPlatform.builder().transactionPlatformId(7).transactionPlatformName("BrickLink").build()));
         when(paymentPlatformDao.findPaymentPlatformByName("PayPal"))
                 .thenReturn(Optional.of(PaymentPlatform.builder().paymentPlatformId(8).paymentPlatformName("PayPal").build()));
-        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(2, "1234-1"))
-                .thenReturn(Optional.of(ExternalCatalogItem.builder().externalCatalogItemId(42).externalItemKey("1234-1").build()));
+        when(catalogIdentityResolver.resolve(any(ItemInventoryRequest.class))).thenAnswer(invocation -> identity);
         when(conditionDao.findByConditionCode("N")).thenReturn(Optional.of(Condition.builder().conditionId(1).conditionCode("N").build()));
         when(conditionDao.findByConditionCode("G")).thenReturn(Optional.of(Condition.builder().conditionId(2).conditionCode("G").build()));
         doAnswer(invocation -> {

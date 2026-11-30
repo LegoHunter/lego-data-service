@@ -1,5 +1,6 @@
 package com.vattima.lego.inventory.service.impl;
 
+import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import com.vattima.lego.inventory.service.validation.SeedSourceIntakeGuard;
 import com.vattima.lego.inventory.service.validation.TransactionCurrencyRules;
 import io.legohunter.data.dao.ItemInventorySeedSourceDao;
@@ -23,7 +24,6 @@ import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.validation.InventoryAcquisitionBusinessValidator;
 import io.legohunter.data.dao.ConditionDao;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventorySaleIntentDao;
@@ -35,7 +35,6 @@ import io.legohunter.data.dao.TransactionItemDao;
 import io.legohunter.data.dao.TransactionPlatformDao;
 import io.legohunter.data.dao.TransactionsDao;
 import io.legohunter.data.dto.Condition;
-import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventorySearchCriteria;
@@ -66,7 +65,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-import static io.legohunter.data.dto.ExternalService.Service.BRICKLINK;
 
 @Component
 @RequiredArgsConstructor
@@ -78,7 +76,6 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private static final String COST_TYPE_PRICE = "PRICE";
 
     private final ConditionDao conditionDao;
-    private final ExternalCatalogItemDao externalCatalogItemDao;
     private final ItemInventoryDao itemInventoryDao;
     private final ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
     private final ItemInventorySaleIntentDao itemInventorySaleIntentDao;
@@ -92,6 +89,7 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private final InventoryAcquisitionBusinessValidator inventoryAcquisitionBusinessValidator;
     private final ItemInventorySeedSourceDao itemInventorySeedSourceDao;
     private final SeedSourceIntakeGuard seedSourceIntakeGuard;
+    private final CatalogIdentityResolver catalogIdentityResolver;
 
     @Override
     @Transactional
@@ -99,13 +97,18 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         log.info("Adding item inventory acquisition transaction");
         inventoryAcquisitionBusinessValidator.validate(request);
         seedSourceIntakeGuard.validate(request);
+        // Every item's catalog entries are found before the first write, so a bad one leaves nothing behind.
+        List<CatalogIdentityResolver.CatalogIdentity> identities = request.getInventoryItems().stream()
+                .map(catalogIdentityResolver::resolve)
+                .toList();
 
         Transactions transaction = insertTransaction(request);
         transactionCostDao.setTransactionCosts(transaction.getTransactionId(), toTransactionCosts(request.getCosts()));
         paymentDao.setTransactionPayments(transaction.getTransactionId(), toPayments(request.getPayments()));
 
-        request.getInventoryItems()
-                .forEach(itemRequest -> insertAcquisitionItem(transaction, itemRequest));
+        for (int i = 0; i < request.getInventoryItems().size(); i++) {
+            insertAcquisitionItem(transaction, request.getInventoryItems().get(i), identities.get(i));
+        }
 
         return readBackTransactionTree(transaction.getTransactionId());
     }
@@ -376,17 +379,21 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         return transaction;
     }
 
-    private void insertAcquisitionItem(Transactions transaction, ItemInventoryRequest itemRequest) {
-        ExternalCatalogItem catalogItem = externalCatalogItemDao
-                .findByExternalServiceIdAndExternalItemKey(BRICKLINK.getExternalServiceId(), itemRequest.getItemNumber())
-                .orElseThrow(() -> new ValidationException("BrickLink catalog item was not found for itemNumber " + itemRequest.getItemNumber()));
-
+    private void insertAcquisitionItem(Transactions transaction, ItemInventoryRequest itemRequest,
+                                       CatalogIdentityResolver.CatalogIdentity identity) {
         ItemInventory inventory = itemInventoryDao.insert(toItemInventory(itemRequest));
         itemInventoryExternalCatalogItemDao.insert(ItemInventoryExternalCatalogItem.builder()
                 .itemInventoryId(inventory.getItemInventoryId())
-                .externalCatalogItemId(catalogItem.getExternalCatalogItemId())
+                .externalCatalogItemId(identity.primary().getExternalCatalogItemId())
                 .primary(true)
                 .build());
+        if (identity.secondaryBricklink() != null) {
+            itemInventoryExternalCatalogItemDao.insert(ItemInventoryExternalCatalogItem.builder()
+                    .itemInventoryId(inventory.getItemInventoryId())
+                    .externalCatalogItemId(identity.secondaryBricklink().getExternalCatalogItemId())
+                    .primary(false)
+                    .build());
+        }
         if (itemRequest.getSeedSource() != null) {
             itemInventorySeedSourceDao.insert(ItemInventorySeedSource.builder()
                     .itemInventoryId(inventory.getItemInventoryId())
