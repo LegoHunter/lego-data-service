@@ -4,6 +4,7 @@ import com.vattima.lego.inventory.service.dto.AddTransactionRequest;
 import com.vattima.lego.inventory.service.dto.CostRequest;
 import com.vattima.lego.inventory.service.dto.ItemInventoryRequest;
 import com.vattima.lego.inventory.service.dto.TransactionItemRequest;
+import com.vattima.lego.inventory.service.exception.ValidationException;
 import io.legohunter.data.dao.ConditionDao;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
@@ -34,7 +35,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -129,6 +132,30 @@ class TransactionServiceImplTest {
         assertThat(transactionItemCaptor.getValue().getTransactionId()).isEqualTo(101L);
         assertThat(transactionItemCaptor.getValue().getItemInventoryId()).isEqualTo(202);
         assertThat(transactionItemCaptor.getValue().getTransactionTypeCode()).isEqualTo("PURCHASE");
+    }
+
+    @Test
+    void addTransactionRecordsBricklinkItemsOnlyAndRefusesAnotherCatalogBeforeAnyWrite() {
+        AddTransactionRequest woodenByCatalog = transactionRequest();
+        woodenByCatalog.getTransactionItems().getFirst().getItemInventory().setCatalogServiceCode("LEGO");
+        AddTransactionRequest byId = transactionRequest();
+        byId.getTransactionItems().getFirst().getItemInventory().setExternalCatalogItemId(7001);
+        AddTransactionRequest withSecondLink = transactionRequest();
+        withSecondLink.getTransactionItems().getFirst().getItemInventory().setSecondaryBricklinkItemNumber("330");
+
+        for (AddTransactionRequest request : List.of(woodenByCatalog, byId, withSecondLink)) {
+            assertThatThrownBy(() -> transactionService.addTransaction(request))
+                    .isInstanceOf(ValidationException.class)
+                    .hasMessageStartingWith("This intake path records BrickLink items only");
+        }
+
+        AddTransactionRequest noNumber = transactionRequest();
+        noNumber.getTransactionItems().getFirst().getItemInventory().setItemNumber(" ");
+        assertThatThrownBy(() -> transactionService.addTransaction(noNumber))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("itemNumber is required");
+
+        verifyNoInteractions(transactionsDao, itemInventoryDao, itemInventoryExternalCatalogItemDao, externalCatalogItemDao);
     }
 
     private AddTransactionRequest transactionRequest() {

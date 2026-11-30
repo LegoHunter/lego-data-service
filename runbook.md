@@ -124,6 +124,31 @@ The important item fields are:
 }
 ```
 
+**Which catalog entry identifies the item.** `itemNumber` on its own is a BrickLink item number. To
+record an item against another catalog, name the catalog, or give the entry's id:
+
+```json
+{ "catalogServiceCode": "LEGO", "itemNumber": "330-ferry-1957", "secondaryBricklinkItemNumber": "330" }
+```
+
+```json
+{ "externalCatalogItemId": 12345 }
+```
+
+- For a wooden toy, `itemNumber` is the entry's key, not its Product Number. Find the key with
+  `GET /api/v1/items/lego-wooden-toys?productNumber=330` (or `?title=ferry`): Product Number 330 returns
+  both the Ferry and a 1943 train, each with its own key.
+- The named entry becomes the item's primary catalog link.
+- `secondaryBricklinkItemNumber` is optional and only for an item identified by another catalog. It
+  adds BrickLink's item for the same toy as a secondary link.
+- Two toys of the same kind are two items on one catalog entry: send two items with the same key.
+- An unknown entry, catalog or BrickLink item is a 400 with the reason, and nothing is stored.
+- Marketplace readiness reports a wooden toy as not ready for BrickLink
+  (`MISSING_PRIMARY_BRICKLINK_CATALOG_LINK`), with or without a secondary BrickLink link: listing
+  drafts still look for a primary BrickLink link.
+
+`POST /api/v1/transactions`, the older intake path, records BrickLink items only.
+
 The outer request also needs a transaction date, parties, a supported platform, at
 least one item, item/transaction costs, and payments. `platformName` and
 `transactionPlatformName` are accepted aliases; if both are supplied they must match.
