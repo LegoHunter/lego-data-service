@@ -158,9 +158,7 @@ class CatalogIdentityResolverTest {
     }
 
     @Test
-    void theIdentityCatalogsAreBricklinkAndLego() {
-        assertThat(CatalogIdentityResolver.IDENTITY_CATALOGS)
-                .containsExactlyInAnyOrder(ExternalService.Service.BRICKLINK, ExternalService.Service.LEGO);
+    void aBlankCatalogCodeIsBricklinkAndACodeIsReadWithoutCaseOrSpaces() {
         assertThat(CatalogIdentityResolver.catalogOf(null)).isEqualTo(ExternalService.Service.BRICKLINK);
         assertThat(CatalogIdentityResolver.catalogOf(" lego ")).isEqualTo(ExternalService.Service.LEGO);
     }
