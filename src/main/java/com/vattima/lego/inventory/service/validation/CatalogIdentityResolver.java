@@ -11,15 +11,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.legohunter.data.dto.ExternalService.Service.BRICKLINK;
-import static io.legohunter.data.dto.ExternalService.Service.LEGO;
 
 /**
  * Finds the catalog entries an intake request names for one item.
@@ -32,13 +29,14 @@ import static io.legohunter.data.dto.ExternalService.Service.LEGO;
  * <p>A toy identified by a wooden toys catalog entry may also name the BrickLink item of the same toy.
  * That one becomes a secondary link.
  *
+ * <p>Which catalogs can identify an owned item is decided by
+ * {@link ExternalService.Service#identifiesOwnedItems()}, which photo intake reads as well.
+ *
  * <p>Nothing is written here, so a request can be checked in full before the first insert.
  */
 @Component
 @RequiredArgsConstructor
 public class CatalogIdentityResolver {
-    /** The catalogs whose entries can identify an owned item. */
-    static final Set<ExternalService.Service> IDENTITY_CATALOGS = EnumSet.of(BRICKLINK, LEGO);
     private static final int SUGGESTION_LIMIT = 10;
 
     private final ExternalCatalogItemDao externalCatalogItemDao;
@@ -78,8 +76,9 @@ public class CatalogIdentityResolver {
         ExternalCatalogItem entry = externalCatalogItemDao.findByExternalCatalogItemId(item.getExternalCatalogItemId())
                 .orElseThrow(() -> new ValidationException(
                         "Catalog item was not found for externalCatalogItemId " + item.getExternalCatalogItemId()));
-        boolean identifies = IDENTITY_CATALOGS.stream()
-                .anyMatch(service -> service.getExternalServiceId().equals(entry.getExternalServiceId()));
+        boolean identifies = ExternalService.Service.ofExternalServiceId(entry.getExternalServiceId())
+                .filter(ExternalService.Service::identifiesOwnedItems)
+                .isPresent();
         if (!identifies) {
             throw new ValidationException("Catalog item %d belongs to a catalog that does not identify owned items; use an entry of %s"
                     .formatted(item.getExternalCatalogItemId(), identityCatalogCodes()));
@@ -92,7 +91,7 @@ public class CatalogIdentityResolver {
             throw new ValidationException("itemNumber or externalCatalogItemId is required");
         }
         ExternalService.Service catalog = catalogOf(item.getCatalogServiceCode());
-        if (!IDENTITY_CATALOGS.contains(catalog)) {
+        if (!catalog.identifiesOwnedItems()) {
             throw new ValidationException("catalogServiceCode %s does not identify owned items; use %s"
                     .formatted(catalog.getServiceCode(), identityCatalogCodes()));
         }
@@ -140,7 +139,8 @@ public class CatalogIdentityResolver {
     }
 
     private static String identityCatalogCodes() {
-        return IDENTITY_CATALOGS.stream()
+        return Arrays.stream(ExternalService.Service.values())
+                .filter(ExternalService.Service::identifiesOwnedItems)
                 .map(ExternalService.Service::getServiceCode)
                 .collect(Collectors.joining(" or "));
     }
