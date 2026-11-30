@@ -143,13 +143,22 @@ class InventoryAcquisitionBusinessValidatorTest {
     }
 
     @Test
-    void rejectsMissingExchangeRateEvenWithOneCurrency() {
+    void acceptsAUsdPaymentWithoutAnExchangeRate() {
         AddItemInventoryRequest request = validRequest();
+        request.getPayments().getFirst().setExchangeRate(null);
+
+        assertThatCode(() -> validator.validate(request)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void rejectsAConvertedPaymentWithoutRateOrAmountSettled() {
+        AddItemInventoryRequest request = validRequest();
+        request.getPayments().getFirst().setSellerCurrencyCode("DKK");
         request.getPayments().getFirst().setExchangeRate(null);
 
         assertThatThrownBy(() -> validator.validate(request))
                 .isInstanceOf(ValidationException.class)
-                .hasMessageStartingWith("exchangeRate is required on every payment");
+                .hasMessageStartingWith("A payment from USD to DKK needs sellerAmount");
     }
 
     @Test

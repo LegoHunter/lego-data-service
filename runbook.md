@@ -161,12 +161,16 @@ Intake invariants are deliberately strict:
   to `KEEP`.
 - Every item has exactly one `PRICE` cost. Transaction-level costs must not use
   `PRICE`.
-- A transaction uses one currency, or two: USD and the other party's. Every payment
-  carries `exchangeRate`: `1` with one currency, otherwise the units of the other
-  currency per 1 USD (for example `1.3606` for "1 USD = 1.3606 CAD"), the same on every
-  payment. Payments must balance the transaction and item costs; with two currencies
-  both sides are converted to USD first, within one cent per converted line
-  (HOMELAB-130).
+- A transaction uses one currency, or two: USD and the other party's (HOMELAB-130).
+- A payment gives `amount` (what was paid, in `currencyCode`) and, when it converts,
+  `sellerAmount` (what that settled, in `sellerCurrencyCode`) or `exchangeRate` (units
+  of the other currency per 1 USD, for example `1.3606` for "1 USD = 1.3606 CAD"). The
+  service computes the one left out and stores both. A payment made and received in
+  USD needs neither: rate `1` is stored. Each payment has its own rate (HOMELAB-185).
+- Payments must balance the transaction and item costs. With two currencies both sides
+  are compared in USD, with costs in the other currency converted at the effective
+  rate of the payments (what they settled in the other currency divided by what that
+  cost in USD), within one cent per converted line.
 - The BrickLink item number must resolve to a catalog item. Intake creates the primary
   `item_inventory_external_catalog_item` link.
 

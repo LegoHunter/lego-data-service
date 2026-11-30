@@ -310,26 +310,32 @@ class ItemInventoryServiceImplTest {
     }
 
     @Test
-    void addItemInventoryRejectsAMissingSameCurrencyExchangeRateInsteadOfDefaultingIt() {
+    void addItemInventoryStoresRateOneAndTheAmountAsSettledOnAUsdPaymentThatLeavesThemOut() {
         AddItemInventoryRequest request = acquisitionRequest();
         request.getPayments().getFirst().setExchangeRate(null);
+        stubThroughPaymentConversion();
+        when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
 
-        assertThatThrownBy(() -> service.addItemInventory(request))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageStartingWith("exchangeRate is required on every payment");
+        service.addItemInventory(request);
 
-        verifyNoInteractions(transactionsDao, itemInventoryDao, paymentDao, transactionCostDao);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Payment>> stored = ArgumentCaptor.forClass(List.class);
+        verify(paymentDao).setTransactionPayments(org.mockito.ArgumentMatchers.eq(101L), stored.capture());
+        Payment payment = stored.getValue().getFirst();
+        assertThat(payment.getExchangeRate()).isEqualTo(new BigDecimal("1.00000"));
+        assertThat(payment.getSellerAmount()).isEqualByComparingTo(payment.getAmount());
     }
 
     @Test
-    void addItemInventoryRejectsMissingExchangeRateBeforeAnyWrites() {
+    void addItemInventoryRejectsAConvertedPaymentWithoutRateOrAmountSettledBeforeAnyWrites() {
         AddItemInventoryRequest request = acquisitionRequest();
         request.getPayments().getFirst().setSellerCurrencyCode("EUR");
         request.getPayments().getFirst().setExchangeRate(null);
 
         assertThatThrownBy(() -> service.addItemInventory(request))
                 .isInstanceOf(ValidationException.class)
-                .hasMessageStartingWith("exchangeRate is required on every payment");
+                .hasMessage("A payment from USD to EUR needs sellerAmount (what it settled in EUR) or exchangeRate "
+                        + "(units of EUR per 1 USD)");
 
         verifyNoInteractions(transactionsDao, itemInventoryDao, paymentDao, transactionCostDao);
     }
@@ -746,7 +752,7 @@ class ItemInventoryServiceImplTest {
     }
 
     @Test
-    void addPaymentRejectsMissingExchangeRate() {
+    void addPaymentRejectsAConvertedPaymentWithoutRateOrAmountSettled() {
         when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
         PaymentRequest request = paymentRequest("112.49");
         request.setSellerCurrencyCode("EUR");
@@ -754,9 +760,30 @@ class ItemInventoryServiceImplTest {
 
         assertThatThrownBy(() -> service.addPayment(101L, request))
                 .isInstanceOf(ValidationException.class)
-                .hasMessageStartingWith("exchangeRate is required on every payment");
+                .hasMessageStartingWith("A payment from USD to EUR needs sellerAmount");
 
         verifyNoInteractions(paymentDao);
+    }
+
+    @Test
+    void addPaymentComputesTheRateFromTheAmountSettledAndStoresBoth() {
+        // The card charge of the Svendborg auction: 987.32 USD settled 7,720.00 DKK.
+        when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
+        when(paymentPlatformDao.findPaymentPlatformByName("PayPal"))
+                .thenReturn(Optional.of(PaymentPlatform.builder().paymentPlatformId(8).paymentPlatformName("PayPal").build()));
+        PaymentRequest request = paymentRequest("987.32");
+        request.setSellerCurrencyCode("DKK");
+        request.setExchangeRate(null);
+        request.setSellerAmount(new BigDecimal("7720.00"));
+        ArgumentCaptor<Payment> stored = ArgumentCaptor.forClass(Payment.class);
+        // The transaction's costs are not stubbed, so the balance check that follows the insert refuses;
+        // what was handed to the DAO is what this test is about.
+        assertThatThrownBy(() -> service.addPayment(101L, request)).isInstanceOf(ValidationException.class);
+
+        verify(paymentDao).insert(stored.capture());
+        assertThat(stored.getValue().getExchangeRate()).isEqualTo(new BigDecimal("7.81915"));
+        assertThat(stored.getValue().getSellerAmount()).isEqualByComparingTo("7720.00");
+        assertThat(stored.getValue().getAmount()).isEqualByComparingTo("987.32");
     }
 
     @Test

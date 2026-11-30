@@ -123,7 +123,8 @@ public class InventoryAcquisitionBusinessValidator {
                 .toList();
         List<TransactionCurrencyRules.PaymentLine> payments = request.getPayments().stream()
                 .map(payment -> new TransactionCurrencyRules.PaymentLine(payment.getCurrencyCode(),
-                        payment.getSellerCurrencyCode(), payment.getExchangeRate(), payment.getAmount()))
+                        payment.getSellerCurrencyCode(), payment.getExchangeRate(), payment.getAmount(),
+                        payment.getSellerAmount()))
                 .toList();
         TransactionCurrencyRules.validate(costs, payments);
     }

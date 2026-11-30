@@ -74,8 +74,14 @@ Phase 2 correction rules:
 - Total payments must equal total transaction costs after every committed intake or correction.
 - Total transaction costs include all transaction-level costs plus all transaction-item costs.
 - A transaction uses one currency, or two: USD and the other party's (HOMELAB-130). Every cost's and payment's `currencyCode` and every payment's `sellerCurrencyCode` count; a third currency, or two without USD, is rejected.
-- Every payment carries `exchangeRate`; the service never fills it in. With one currency it must be `1`. With two it is the units of the other currency per 1 USD (PayPal's "1 USD = 1.3606 CAD" is `1.3606`), and all payments in the transaction share it.
-- With two currencies the payments-equal-costs check converts both sides to USD and allows one cent per converted line for rounding.
+- A payment says what was paid (`amount`, in `currencyCode`) and what that settled (`sellerAmount`, in `sellerCurrencyCode`). `exchangeRate` is the units of the other currency per 1 USD (PayPal's "1 USD = 1.3606 CAD" is `1.3606`). Both are stored (HOMELAB-185):
+  - Made and received in USD: `exchangeRate` and `sellerAmount` may be left out. The service stores rate `1` and the amount as settled. Any other rate, or a different `sellerAmount`, is rejected.
+  - Converted (the two currencies differ): give `sellerAmount` or `exchangeRate`. A card statement shows two amounts, so `"amount": 987.32, "sellerAmount": 7720.00` is the usual form, and the service computes the rate (stored with five decimals). With a rate only, the service computes `sellerAmount`. If both are given they must agree.
+  - Made and received in another currency: `exchangeRate` is required (`1` when the whole transaction is in that currency).
+- Each payment has its own rate. Payments made on different days are converted at different rates.
+- A fee paid to a third party (a PayPal fee, a bank's foreign transaction fee) is a `FEE` cost plus a USD payment of the same transaction.
+- With two currencies the payments-equal-costs check compares both sides in USD. Costs in the other currency are converted at the transaction's effective rate: everything the payments settled in the other currency, divided by what that cost in USD. One cent per converted line is allowed for rounding.
+- Payments recorded before `sellerAmount` existed have none; for them the amount settled is `amount` x `exchangeRate`.
 - Transaction-level costs must not use `PRICE`; `PRICE` belongs on each transaction item.
 - Each transaction item must have exactly one item-level `PRICE` cost.
 - Cost/payment corrections are intentionally row-scoped add/update/delete operations.
