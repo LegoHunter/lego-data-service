@@ -344,6 +344,14 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
 
     @Override
     @Transactional
+    public ItemInventory makeCatalogLinkPrimary(Integer itemInventoryId, Integer externalCatalogItemId) {
+        requireInventory(itemInventoryId);
+        itemInventoryExternalCatalogItemDao.makePrimary(itemInventoryId, externalCatalogItemId);
+        return requireInventory(itemInventoryId);
+    }
+
+    @Override
+    @Transactional
     public ItemInventory updateSaleIntent(Integer itemInventoryId, SaleIntentUpdateRequest request) {
         requireInventory(itemInventoryId);
         if (itemInventorySaleIntentDao.findBySaleIntentCode(request.getSaleIntentCode()).isEmpty()) {
@@ -561,7 +569,22 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         }
         criteria.setLimit(limit);
         criteria.setOffset(offset);
+        criteria.setCatalogServiceCode(normalizeCatalogServiceCode(criteria.getCatalogServiceCode()));
         return criteria;
+    }
+
+    /** The catalog filter is an external service code. An unknown one is a mistake, not an empty result. */
+    private String normalizeCatalogServiceCode(String catalogServiceCode) {
+        if (catalogServiceCode == null || catalogServiceCode.isBlank()) {
+            return null;
+        }
+        String code = catalogServiceCode.trim().toUpperCase(java.util.Locale.ROOT);
+        boolean known = java.util.Arrays.stream(io.legohunter.data.dto.ExternalService.Service.values())
+                .anyMatch(service -> service.getServiceCode().equals(code));
+        if (!known) {
+            throw new ValidationException("Inventory search catalogServiceCode is not a known service: " + catalogServiceCode);
+        }
+        return code;
     }
 
     private Transactions requireTransaction(Long transactionId) {

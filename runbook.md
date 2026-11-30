@@ -168,9 +168,20 @@ GET   /api/v1/inventory/uuid/{uuid}
 PATCH /api/v1/inventory/{itemInventoryId}/details
 PATCH /api/v1/inventory/{itemInventoryId}/state
 PATCH /api/v1/inventory/{itemInventoryId}/sale-intent
+PUT   /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary
 GET   /api/v1/inventory/{itemInventoryId}/marketplace-listings
 GET   /api/v1/inventory/{itemInventoryId}/marketplace-readiness?marketplaceCode=BRICKLINK
 ```
+
+**Catalog links.** An item has exactly one primary catalog link, which is its identity, and may have
+secondary ones (a wooden toy identified by its wooden toys catalog entry can carry BrickLink's item for
+the same toy as a secondary link). The database refuses a second primary link, and the service refuses a
+change that would leave an item with none.
+
+- Search by number in one catalog: `{"itemNumber": "330", "catalogServiceCode": "LEGO"}`. Without
+  `catalogServiceCode` the number is matched in every catalog. Results carry all of an item's links.
+- Change which link is primary: `PUT .../catalog-links/{externalCatalogItemId}/primary`. The link must
+  already exist; the old primary link becomes secondary. A refusal is a 409 with code `CATALOG_LINK_RULE`.
 
 For the listing workflow, verify:
 

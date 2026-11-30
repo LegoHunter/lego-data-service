@@ -5,6 +5,7 @@ import com.vattima.lego.inventory.service.dto.ApiValidationError;
 import com.vattima.lego.inventory.service.exception.DuplicatePartyException;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
+import io.legohunter.data.dao.CatalogLinkRuleException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +46,21 @@ public class ItemInventoryControllerAdvice {
                 .errors(List.of(ApiValidationError.builder()
                         .message(e.getMessage())
                         .code("NOT_FOUND")
+                        .build()))
+                .build());
+    }
+
+    /**
+     * A change to an item's catalog links that would leave it with two primary links, or with none:
+     * 409 with the reason. Nothing was written.
+     */
+    @ExceptionHandler(CatalogLinkRuleException.class)
+    public ResponseEntity<ApiErrorResponse> catalogLinkRuleHandler(CatalogLinkRuleException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.builder()
+                .message("Request conflicts with the item's catalog links")
+                .errors(List.of(ApiValidationError.builder()
+                        .message(e.getMessage())
+                        .code("CATALOG_LINK_RULE")
                         .build()))
                 .build());
     }

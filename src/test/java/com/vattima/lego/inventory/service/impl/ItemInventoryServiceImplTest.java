@@ -575,6 +575,46 @@ class ItemInventoryServiceImplTest {
     }
 
     @Test
+    void searchInventoryNormalizesTheCatalogFilterAndRejectsAnUnknownOne() {
+        ItemInventorySearchCriteria wooden = ItemInventorySearchCriteria.builder().itemNumber("330").catalogServiceCode(" lego ").build();
+        when(itemInventoryDao.search(wooden)).thenReturn(Set.of());
+
+        service.searchInventory(wooden);
+
+        assertThat(wooden.getCatalogServiceCode()).isEqualTo("LEGO");
+        verify(itemInventoryDao).countSearch(wooden);
+
+        ItemInventorySearchCriteria blank = ItemInventorySearchCriteria.builder().catalogServiceCode("  ").build();
+        service.searchInventory(blank);
+        assertThat(blank.getCatalogServiceCode()).isNull();
+
+        ItemInventorySearchCriteria unknown = ItemInventorySearchCriteria.builder().catalogServiceCode("LEGOLAND").build();
+        assertThatThrownBy(() -> service.searchInventory(unknown))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("Inventory search catalogServiceCode is not a known service: LEGOLAND");
+    }
+
+    @Test
+    void makeCatalogLinkPrimaryMovesTheRoleAndReturnsTheItem() {
+        ItemInventory item = new ItemInventory();
+        item.setItemInventoryId(202);
+        when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(item));
+
+        assertThat(service.makeCatalogLinkPrimary(202, 9)).isSameAs(item);
+
+        verify(itemInventoryExternalCatalogItemDao).makePrimary(202, 9);
+    }
+
+    @Test
+    void makeCatalogLinkPrimaryAnswersNotFoundForAnUnknownItem() {
+        when(itemInventoryDao.findByItemInventoryId(404)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.makeCatalogLinkPrimary(404, 9))
+                .isInstanceOf(NotFoundException.class);
+        verifyNoInteractions(itemInventoryExternalCatalogItemDao);
+    }
+
+    @Test
     void updateTransactionHeaderPatchesOnlyProvidedFields() {
         Transactions transaction = Transactions.builder()
                 .transactionId(101L)

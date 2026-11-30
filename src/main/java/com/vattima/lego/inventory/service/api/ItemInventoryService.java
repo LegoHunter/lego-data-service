@@ -55,4 +55,10 @@ public interface ItemInventoryService {
     ItemInventory updateInventoryState(Integer itemInventoryId, @Valid InventoryStateUpdateRequest request);
 
     ItemInventory updateSaleIntent(Integer itemInventoryId, @Valid SaleIntentUpdateRequest request);
+
+    /**
+     * Moves the primary role to another of the item's existing catalog links and returns the item.
+     * The item keeps exactly one primary link.
+     */
+    ItemInventory makeCatalogLinkPrimary(Integer itemInventoryId, Integer externalCatalogItemId);
 }
