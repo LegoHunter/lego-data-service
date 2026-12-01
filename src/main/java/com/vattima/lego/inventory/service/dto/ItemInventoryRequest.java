@@ -32,6 +32,13 @@ public class ItemInventoryRequest {
      */
     private String itemNumber;
 
+    /**
+     * The item type of {@link #itemNumber}: for BrickLink {@code S} (set), {@code G} (gear) or {@code B}
+     * (book). Optional. Needed only when items of several types share the number, as set {@code 918-1} and
+     * gear item {@code 918-1} do; such a number without a type is refused.
+     */
+    private String itemTypeCode;
+
     /** The catalog {@link #itemNumber} belongs to: {@code BRICKLINK} or {@code LEGO}. Omitted means BrickLink. */
     private String catalogServiceCode;
 
@@ -43,6 +50,9 @@ public class ItemInventoryRequest {
      * secondary catalog link.
      */
     private String secondaryBricklinkItemNumber;
+
+    /** The item type of {@link #secondaryBricklinkItemNumber}, as {@link #itemTypeCode} is for {@link #itemNumber}. */
+    private String secondaryBricklinkItemTypeCode;
 
     private String description;
 

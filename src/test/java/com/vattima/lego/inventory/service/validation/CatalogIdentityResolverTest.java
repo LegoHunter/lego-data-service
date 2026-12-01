@@ -2,6 +2,7 @@ package com.vattima.lego.inventory.service.validation;
 
 import com.vattima.lego.inventory.service.dto.ItemInventoryRequest;
 import com.vattima.lego.inventory.service.exception.ValidationException;
+import io.legohunter.data.dao.AmbiguousCatalogItemException;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dto.ExternalCatalogItem;
@@ -155,6 +156,65 @@ class CatalogIdentityResolverTest {
                 .catalogServiceCode("LEGO").itemNumber("330-ferry-1957").secondaryBricklinkItemNumber("ferry").build()))
                 .isInstanceOf(ValidationException.class)
                 .hasMessage("BrickLink catalog item was not found for secondaryBricklinkItemNumber ferry");
+    }
+
+    @Test
+    void aNumberSharedByTwoItemTypesIsRefusedUntilTheRequestNamesTheType() {
+        ExternalCatalogItem set = ExternalCatalogItem.builder().externalCatalogItemId(1).externalServiceId(BRICKLINK)
+                .externalItemKey("918-1").itemTypeCode("S").itemName("Space Transport").build();
+        ExternalCatalogItem gear = ExternalCatalogItem.builder().externalCatalogItemId(2).externalServiceId(BRICKLINK)
+                .externalItemKey("918-1").itemTypeCode("G").itemName("Chevrolet - Tanker BP").build();
+        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK, "918-1"))
+                .thenThrow(new AmbiguousCatalogItemException("918-1", List.of(gear, set)));
+        when(externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(BRICKLINK, "S", "918-1"))
+                .thenReturn(Optional.of(set));
+        when(externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(BRICKLINK, "B", "918-1"))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder().itemNumber("918-1").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("itemNumber 918-1 is used by more than one item type: G (Chevrolet - Tanker BP); "
+                        + "S (Space Transport). Add itemTypeCode to say which one");
+        assertThat(resolver.resolve(ItemInventoryRequest.builder().itemNumber("918-1").itemTypeCode(" s ").build()).primary())
+                .isSameAs(set);
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder().itemNumber("918-1").itemTypeCode("B").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("BrickLink catalog item was not found for itemNumber 918-1 of item type B");
+    }
+
+    @Test
+    void theSecondBricklinkItemTakesItsOwnItemType() {
+        ExternalCatalogItem gear = ExternalCatalogItem.builder().externalCatalogItemId(2).externalServiceId(BRICKLINK)
+                .externalItemKey("240").itemTypeCode("G").itemName("Wooden Pull-Along - Squirrel with Cub").build();
+        ExternalCatalogItem book = ExternalCatalogItem.builder().externalCatalogItemId(3).externalServiceId(BRICKLINK)
+                .externalItemKey("240").itemTypeCode("B").itemName("Idea Book 240").build();
+        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(LEGO, "240-squirrel-1958"))
+                .thenReturn(Optional.of(catalogItem(7002, LEGO, "240-squirrel-1958")));
+        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK, "240"))
+                .thenThrow(new AmbiguousCatalogItemException("240", List.of(book, gear)));
+        when(externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(BRICKLINK, "G", "240"))
+                .thenReturn(Optional.of(gear));
+
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder()
+                .catalogServiceCode("LEGO").itemNumber("240-squirrel-1958").secondaryBricklinkItemNumber("240").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("secondaryBricklinkItemNumber 240 is used by more than one item type: B (Idea Book 240); "
+                        + "G (Wooden Pull-Along - Squirrel with Cub). Add secondaryBricklinkItemTypeCode to say which one");
+        assertThat(resolver.resolve(ItemInventoryRequest.builder()
+                .catalogServiceCode("LEGO").itemNumber("240-squirrel-1958")
+                .secondaryBricklinkItemNumber("240").secondaryBricklinkItemTypeCode("G").build()).secondaryBricklink())
+                .isSameAs(gear);
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder()
+                .catalogServiceCode("LEGO").itemNumber("240-squirrel-1958").secondaryBricklinkItemTypeCode("G").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("secondaryBricklinkItemTypeCode is the item type of secondaryBricklinkItemNumber, which is missing");
+    }
+
+    @Test
+    void anItemTypeBesideAnEntryIdIsRefused() {
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder().externalCatalogItemId(42).itemTypeCode("S").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageContaining("not by both");
     }
 
     @Test

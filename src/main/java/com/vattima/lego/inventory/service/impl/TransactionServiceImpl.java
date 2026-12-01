@@ -81,7 +81,9 @@ public class TransactionServiceImpl implements TransactionService {
                     ItemInventoryRequest itemInventoryRequest = transactionItemRequest.getItemInventory();
 
                     // Determine if Item exists or will be inserted.
-                    ExternalCatalogItem externalCatalogItem = externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK.getExternalServiceId(), itemInventoryRequest.getItemNumber()).orElseThrow(RuntimeException::new);
+                    ExternalCatalogItem externalCatalogItem = CatalogIdentityResolver.findCatalogItem(
+                            externalCatalogItemDao, BRICKLINK.getExternalServiceId(), itemInventoryRequest.getItemTypeCode(),
+                            itemInventoryRequest.getItemNumber(), "itemNumber", "itemTypeCode").orElseThrow(RuntimeException::new);
 
                     // Find Conditions
                     Integer itemConditionId = conditionDao.findByConditionCode(itemInventoryRequest.getItemConditionCode()).map(Condition::getConditionId).orElse(null);
@@ -134,7 +136,8 @@ public class TransactionServiceImpl implements TransactionService {
     private void requireBricklinkIdentity(ItemInventoryRequest itemInventoryRequest) {
         boolean namesAnotherCatalog = itemInventoryRequest.getExternalCatalogItemId() != null
                 || CatalogIdentityResolver.catalogOf(itemInventoryRequest.getCatalogServiceCode()) != BRICKLINK
-                || !isBlank(itemInventoryRequest.getSecondaryBricklinkItemNumber());
+                || !isBlank(itemInventoryRequest.getSecondaryBricklinkItemNumber())
+                || !isBlank(itemInventoryRequest.getSecondaryBricklinkItemTypeCode());
         if (namesAnotherCatalog) {
             throw new ValidationException("This intake path records BrickLink items only; "
                     + "use POST /api/v1/inventory for an item identified by another catalog");
