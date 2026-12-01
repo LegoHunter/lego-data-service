@@ -33,7 +33,15 @@ public class MarketplaceListingDraftBusinessValidator {
     public static final String AMBIGUOUS_BRICKLINK_CATALOG_LINK = "AMBIGUOUS_BRICKLINK_CATALOG_LINK";
     public static final String AMBIGUOUS_BRICKLINK_CATALOG_LINK_MESSAGE =
             "Inventory item has several BrickLink catalog links and none is primary; name the one to list with externalCatalogItemId";
-
+    public static final String UNSUPPORTED_MARKETPLACE = "UNSUPPORTED_MARKETPLACE";
+    public static final String UNSUPPORTED_MARKETPLACE_MESSAGE =
+            "Only BRICKLINK marketplace listing drafts are supported in Phase 4";
+    public static final String INVENTORY_INACTIVE = "INVENTORY_INACTIVE";
+    public static final String INVENTORY_NOT_SELLABLE = "INVENTORY_NOT_SELLABLE";
+    public static final String INVENTORY_NOT_AVAILABLE = "INVENTORY_NOT_AVAILABLE";
+    public static final String BRICKLINK_CATALOG_LINK_NOT_FOUND = "BRICKLINK_CATALOG_LINK_NOT_FOUND";
+    public static final String OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS = "OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS";
+    public static final String BRICKLINK_DESCRIPTION_TOO_LONG = "BRICKLINK_DESCRIPTION_TOO_LONG";
 
     public String normalizeMarketplaceCode(String marketplaceCode) {
         return marketplaceCode == null ? null : marketplaceCode.trim().toUpperCase();
@@ -49,8 +57,7 @@ public class MarketplaceListingDraftBusinessValidator {
     ) {
         List<MarketplaceListingReadinessIssue> blockers = new ArrayList<>();
         if (!BRICKLINK.getServiceCode().equals(marketplaceCode)) {
-            blockers.add(blocker("UNSUPPORTED_MARKETPLACE",
-                    "Only BRICKLINK marketplace listing drafts are supported in Phase 4"));
+            blockers.add(blocker(UNSUPPORTED_MARKETPLACE, UNSUPPORTED_MARKETPLACE_MESSAGE));
             return blockers;
         }
         if (!hasBricklinkCatalogLink(catalogLinks)) {
@@ -60,15 +67,15 @@ public class MarketplaceListingDraftBusinessValidator {
             return blockers;
         }
         if (!Boolean.TRUE.equals(itemInventory.getActive())) {
-            blockers.add(blocker("INVENTORY_INACTIVE",
+            blockers.add(blocker(INVENTORY_INACTIVE,
                     "Inventory item must be active before it can be synced to a marketplace"));
         }
         if (!SALE_INTENT_SELLABLE.equals(itemInventory.getSaleIntentCode())) {
-            blockers.add(blocker("INVENTORY_NOT_SELLABLE",
+            blockers.add(blocker(INVENTORY_NOT_SELLABLE,
                     "Inventory item must have saleIntentCode SELLABLE before marketplace sync"));
         }
         if (!INVENTORY_STATE_AVAILABLE.equals(itemInventory.getInventoryStateCode())) {
-            blockers.add(blocker("INVENTORY_NOT_AVAILABLE",
+            blockers.add(blocker(INVENTORY_NOT_AVAILABLE,
                     "Inventory item must have inventoryStateCode AVAILABLE before marketplace sync"));
         }
         if (findBricklinkCatalogLink(catalogLinks, null).isEmpty()) {

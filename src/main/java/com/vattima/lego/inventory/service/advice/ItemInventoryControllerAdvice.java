@@ -4,6 +4,8 @@ import com.vattima.lego.inventory.service.dto.ApiErrorResponse;
 import com.vattima.lego.inventory.service.dto.ApiValidationError;
 import com.vattima.lego.inventory.service.exception.DuplicatePartyException;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
+import com.vattima.lego.inventory.service.dto.MarketplaceListingBlockedResponse;
+import com.vattima.lego.inventory.service.exception.MarketplaceListingBlockedException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import io.legohunter.data.dao.CatalogLinkRuleException;
 import jakarta.validation.ConstraintViolation;
@@ -35,6 +37,19 @@ public class ItemInventoryControllerAdvice {
                         .message(e.getMessage())
                         .code("BUSINESS_RULE")
                         .build()))
+                .build());
+    }
+
+    /**
+     * A marketplace listing action that blockers stopped: 400 with one entry per blocker, each with its own
+     * code and message. Nothing was written.
+     */
+    @ExceptionHandler(MarketplaceListingBlockedException.class)
+    public ResponseEntity<MarketplaceListingBlockedResponse> marketplaceListingBlockedHandler(
+            MarketplaceListingBlockedException e) {
+        return ResponseEntity.badRequest().body(MarketplaceListingBlockedResponse.builder()
+                .message(e.getMessage())
+                .blockers(e.getBlockers())
                 .build());
     }
 
