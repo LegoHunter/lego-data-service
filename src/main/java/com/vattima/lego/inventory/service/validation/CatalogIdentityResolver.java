@@ -2,6 +2,7 @@ package com.vattima.lego.inventory.service.validation;
 
 import com.vattima.lego.inventory.service.dto.ItemInventoryRequest;
 import com.vattima.lego.inventory.service.exception.ValidationException;
+import io.legohunter.data.dao.AmbiguousCatalogItemException;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dto.ExternalCatalogItem;
@@ -28,6 +29,11 @@ import static io.legohunter.data.dto.ExternalService.Service.BRICKLINK;
  *
  * <p>A toy identified by a wooden toys catalog entry may also name the BrickLink item of the same toy.
  * That one becomes a secondary link.
+ *
+ * <p>A catalog item is identified by catalog, item type and key. BrickLink numbers each item type on its
+ * own, so set {@code 918-1} and gear item {@code 918-1} are different items. A number that only one item
+ * type uses needs no type. A number that several share is refused unless the request names the type
+ * ({@code itemTypeCode}, {@code secondaryBricklinkItemTypeCode}); nothing here prefers one type.
  *
  * <p>Which catalogs can identify an owned item is decided by
  * {@link ExternalService.Service#identifiesOwnedItems()}, which photo intake reads as well.
@@ -68,8 +74,39 @@ public class CatalogIdentityResolver {
                 .orElseThrow(() -> new ValidationException("catalogServiceCode is not a known service: " + catalogServiceCode));
     }
 
+    /**
+     * The catalog item with this key, of the given item type when one is given.
+     *
+     * @param itemTypeCode  the item type, or null or blank when the caller gave none
+     * @param keyField      the request field that carries the key, for the message
+     * @param itemTypeField the request field that carries the item type, for the message
+     * @throws ValidationException when no item type is given and items of several types share the key
+     */
+    public static Optional<ExternalCatalogItem> findCatalogItem(
+            ExternalCatalogItemDao externalCatalogItemDao,
+            Integer externalServiceId,
+            String itemTypeCode,
+            String key,
+            String keyField,
+            String itemTypeField) {
+        if (!isBlank(itemTypeCode)) {
+            return externalCatalogItemDao.findByExternalServiceIdAndItemTypeCodeAndExternalItemKey(
+                    externalServiceId, itemTypeCode.trim().toUpperCase(Locale.ROOT), key);
+        }
+        try {
+            return externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(externalServiceId, key);
+        } catch (AmbiguousCatalogItemException e) {
+            throw new ValidationException("%s %s is used by more than one item type: %s. Add %s to say which one"
+                    .formatted(keyField, key, e.describeCandidates(), itemTypeField));
+        }
+    }
+
+    private static String ofItemType(String itemTypeCode) {
+        return isBlank(itemTypeCode) ? "" : " of item type " + itemTypeCode.trim().toUpperCase(Locale.ROOT);
+    }
+
     private ExternalCatalogItem resolveById(ItemInventoryRequest item) {
-        if (!isBlank(item.getItemNumber()) || !isBlank(item.getCatalogServiceCode())) {
+        if (!isBlank(item.getItemNumber()) || !isBlank(item.getCatalogServiceCode()) || !isBlank(item.getItemTypeCode())) {
             throw new ValidationException("Name the catalog entry by externalCatalogItemId, or by "
                     + "catalogServiceCode and itemNumber, not by both");
         }
@@ -96,13 +133,15 @@ public class CatalogIdentityResolver {
                     .formatted(catalog.getServiceCode(), identityCatalogCodes()));
         }
         String key = item.getItemNumber().trim();
-        Optional<ExternalCatalogItem> entry =
-                externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(catalog.getExternalServiceId(), key);
+        Optional<ExternalCatalogItem> entry = findCatalogItem(
+                externalCatalogItemDao, catalog.getExternalServiceId(), item.getItemTypeCode(), key,
+                "itemNumber", "itemTypeCode");
         if (entry.isPresent()) {
             return entry.get();
         }
         if (catalog == BRICKLINK) {
-            throw new ValidationException("BrickLink catalog item was not found for itemNumber " + key);
+            throw new ValidationException("BrickLink catalog item was not found for itemNumber " + key
+                    + ofItemType(item.getItemTypeCode()));
         }
         throw new ValidationException(woodenEntryNotFound(key));
     }
@@ -126,6 +165,10 @@ public class CatalogIdentityResolver {
 
     private ExternalCatalogItem resolveSecondaryBricklink(ItemInventoryRequest item, ExternalCatalogItem primary) {
         if (isBlank(item.getSecondaryBricklinkItemNumber())) {
+            if (!isBlank(item.getSecondaryBricklinkItemTypeCode())) {
+                throw new ValidationException(
+                        "secondaryBricklinkItemTypeCode is the item type of secondaryBricklinkItemNumber, which is missing");
+            }
             return null;
         }
         if (BRICKLINK.getExternalServiceId().equals(primary.getExternalServiceId())) {
@@ -133,9 +176,12 @@ public class CatalogIdentityResolver {
                     + "this item is already identified by BrickLink item " + primary.getExternalItemKey());
         }
         String key = item.getSecondaryBricklinkItemNumber().trim();
-        return externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK.getExternalServiceId(), key)
+        return findCatalogItem(
+                externalCatalogItemDao, BRICKLINK.getExternalServiceId(), item.getSecondaryBricklinkItemTypeCode(), key,
+                "secondaryBricklinkItemNumber", "secondaryBricklinkItemTypeCode")
                 .orElseThrow(() -> new ValidationException(
-                        "BrickLink catalog item was not found for secondaryBricklinkItemNumber " + key));
+                        "BrickLink catalog item was not found for secondaryBricklinkItemNumber " + key
+                                + ofItemType(item.getSecondaryBricklinkItemTypeCode())));
     }
 
     private static String identityCatalogCodes() {

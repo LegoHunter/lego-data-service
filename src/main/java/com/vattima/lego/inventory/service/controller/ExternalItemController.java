@@ -45,14 +45,20 @@ public class ExternalItemController {
     /**
      * The catalog item with this key. {@code catalogServiceCode} names the catalog to look in; omitted
      * means BrickLink. A miss answers 200 with an empty body.
+     *
+     * <p>{@code itemTypeCode} names the item type ({@code S}, {@code G} or {@code B} for BrickLink). It is
+     * needed only when items of several types share the number; such a number without a type is a 400 that
+     * lists the types.
      */
     @GetMapping("/number/{itemNumber}")
     @LogExecution
     public ResponseEntity<Optional<ExternalCatalogItem>> findByItemNumber(
             @PathVariable("itemNumber") String itemNumber,
-            @RequestParam(name = "catalogServiceCode", required = false) String catalogServiceCode) {
+            @RequestParam(name = "catalogServiceCode", required = false) String catalogServiceCode,
+            @RequestParam(name = "itemTypeCode", required = false) String itemTypeCode) {
         Integer externalServiceId = CatalogIdentityResolver.catalogOf(catalogServiceCode).getExternalServiceId();
-        return ResponseEntity.ok(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(externalServiceId, itemNumber));
+        return ResponseEntity.ok(CatalogIdentityResolver.findCatalogItem(
+                externalCatalogItemDao, externalServiceId, itemTypeCode, itemNumber, "itemNumber", "itemTypeCode"));
     }
 
     /**

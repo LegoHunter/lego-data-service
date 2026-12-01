@@ -143,6 +143,10 @@ record an item against another catalog, name the catalog, or give the entry's id
   adds BrickLink's item for the same toy as a secondary link.
 - Two toys of the same kind are two items on one catalog entry: send two items with the same key.
 - An unknown entry, catalog or BrickLink item is a 400 with the reason, and nothing is stored.
+- A BrickLink number can belong to two item types: set `918-1` and gear item `918-1` are different items.
+  Such a number is a 400 that lists the types. Add `"itemTypeCode": "S"` (`S` set, `G` gear, `B` book) to
+  say which one, or `"secondaryBricklinkItemTypeCode"` for the secondary item. A number that one item type
+  uses needs neither.
 - Marketplace readiness reports a wooden toy as not ready for BrickLink
   (`MISSING_PRIMARY_BRICKLINK_CATALOG_LINK`), with or without a secondary BrickLink link: listing
   drafts still look for a primary BrickLink link.
