@@ -100,7 +100,7 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 .findByItemInventoryId(itemInventory.getItemInventoryId());
         ItemInventoryExternalCatalogItem catalogLink = validator
                 .findBricklinkCatalogLink(catalogLinks, request.getExternalCatalogItemId())
-                .orElseThrow(() -> new ValidationException("Inventory item must have a BrickLink catalog link for the requested draft"));
+                .orElseThrow(() -> new ValidationException(noBricklinkLinkForDraft(catalogLinks, request.getExternalCatalogItemId())));
         validateDraftPreconditions(itemInventory, marketplace, null);
 
         MarketplaceListing listing = MarketplaceListing.builder()
@@ -132,6 +132,16 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
      * rule the legacy listing migration uses, so every listing gets a title (HOMELAB-40). BrickLink shows the
      * title as the lot description when the listing has no description of its own.
      */
+    private String noBricklinkLinkForDraft(Set<ItemInventoryExternalCatalogItem> catalogLinks, Integer requestedCatalogItemId) {
+        if (!validator.hasBricklinkCatalogLink(catalogLinks)) {
+            return "This item has no BrickLink catalog entry, so it is not sold on BrickLink; no draft is created";
+        }
+        if (requestedCatalogItemId == null) {
+            return MarketplaceListingDraftBusinessValidator.AMBIGUOUS_BRICKLINK_CATALOG_LINK_MESSAGE;
+        }
+        return "Inventory item must have a BrickLink catalog link for the requested draft";
+    }
+
     static String draftTitle(String requestedTitle, ItemInventoryExternalCatalogItem catalogLink) {
         if (requestedTitle != null && !requestedTitle.isBlank()) {
             return requestedTitle;

@@ -308,7 +308,65 @@ class MarketplaceListingServiceImplTest {
                 .currencyCode("USD")
                 .build()))
                 .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item must have a BrickLink catalog link for the requested draft");
+                .hasMessage("This item has no BrickLink catalog entry, so it is not sold on BrickLink; no draft is created");
+        verify(marketplaceListingDao, never()).insert(any(MarketplaceListing.class));
+        verify(bricklinkMarketplaceListingDao, never()).insert(any(BricklinkMarketplaceListing.class));
+    }
+
+    @Test
+    void createDraftOfAWoodenToyUsesItsSecondaryBricklinkLink() {
+        ItemInventory inventory = inventory("SELLABLE", "AVAILABLE", true);
+        MarketplaceListing persistedListing = listing(101, inventory.getItemInventoryId(), new BigDecimal("125.00"), "DRAFT");
+        BricklinkMarketplaceListing persistedBricklink = BricklinkMarketplaceListing.builder()
+                .marketplaceListingId(101)
+                .isStockRoom(true)
+                .stockRoomId("C")
+                .environmentCode("sandbox")
+                .colorId(0)
+                .build();
+        stubCreateInputs(inventory, Set.of(), persistedListing, persistedBricklink);
+        ItemInventoryExternalCatalogItem woodenEntry = ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202)
+                .externalCatalogItemId(7001)
+                .primary(true)
+                .externalCatalogItem(ExternalCatalogItem.builder()
+                        .externalCatalogItemId(7001)
+                        .externalServiceId(1)
+                        .externalItemKey("330-ferry-1957")
+                        .itemName("Ferry")
+                        .itemTypeCode("W")
+                        .build())
+                .build();
+        ItemInventoryExternalCatalogItem toyEarly = ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202)
+                .externalCatalogItemId(303)
+                .primary(false)
+                .externalCatalogItem(ExternalCatalogItem.builder()
+                        .externalCatalogItemId(303)
+                        .externalServiceId(2)
+                        .externalItemKey("330")
+                        .itemName("Wooden Ferry")
+                        .itemTypeCode("G")
+                        .build())
+                .build();
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of(woodenEntry, toyEarly));
+
+        MarketplaceListingDraftResponse response = service.createDraft(MarketplaceListingDraftCreateRequest.builder()
+                .itemInventoryId(202)
+                .marketplaceCode("BRICKLINK")
+                .unitPrice(new BigDecimal("125.00"))
+                .currencyCode("USD")
+                .fixedPrice(true)
+                .build());
+
+        ArgumentCaptor<MarketplaceListing> listingCaptor = ArgumentCaptor.forClass(MarketplaceListing.class);
+        verify(marketplaceListingDao).insert(listingCaptor.capture());
+        assertThat(listingCaptor.getValue().getExternalCatalogItemId()).isEqualTo(303);
+        assertThat(listingCaptor.getValue().getTitle()).isEqualTo("Wooden Ferry");
+        ArgumentCaptor<BricklinkMarketplaceListing> bricklinkCaptor = ArgumentCaptor.forClass(BricklinkMarketplaceListing.class);
+        verify(bricklinkMarketplaceListingDao).insert(bricklinkCaptor.capture());
+        assertThat(bricklinkCaptor.getValue().getColorId()).isZero();
+        assertThat(response.getReadiness().isReadyForMarketplaceSync()).isTrue();
     }
 
     @Test
@@ -390,8 +448,7 @@ class MarketplaceListingServiceImplTest {
 
         assertThat(response.isReadyForMarketplaceSync()).isFalse();
         assertThat(response.getBlockers()).extracting("code")
-                .contains("INVENTORY_INACTIVE", "INVENTORY_NOT_SELLABLE", "INVENTORY_NOT_AVAILABLE",
-                        "MISSING_PRIMARY_BRICKLINK_CATALOG_LINK", "MISSING_MARKETPLACE_LISTING_DRAFT");
+                .containsExactly("EXCLUDED_FROM_BRICKLINK");
         assertThat(response.getWarnings()).isEmpty();
     }
 

@@ -14,7 +14,7 @@ The service is the system-of-record API for the following flow:
 POST /api/v1/inventory
         |
         v
-item_inventory + primary BrickLink catalog link
+item_inventory + BrickLink catalog link (primary, or secondary for a wooden toy)
         |
         +--> correct inventory and promote sale intent to SELLABLE
         |
@@ -147,9 +147,11 @@ record an item against another catalog, name the catalog, or give the entry's id
   Such a number is a 400 that lists the types. Add `"itemTypeCode": "S"` (`S` set, `G` gear, `B` book) to
   say which one, or `"secondaryBricklinkItemTypeCode"` for the secondary item. A number that one item type
   uses needs neither.
-- Marketplace readiness reports a wooden toy as not ready for BrickLink
-  (`MISSING_PRIMARY_BRICKLINK_CATALOG_LINK`), with or without a secondary BrickLink link: listing
-  drafts still look for a primary BrickLink link.
+- A wooden toy is listed on BrickLink through its secondary BrickLink link: the draft, the pricing and
+  the lot are made from that BrickLink item, never from the wooden toys entry.
+- A wooden toy without a BrickLink link is not sold on BrickLink. Readiness reports
+  `EXCLUDED_FROM_BRICKLINK` and nothing else, and a draft for it is refused, so nothing is priced or
+  queued. This is not a fault to repair.
 
 `POST /api/v1/transactions`, the older intake path, records BrickLink items only.
 
@@ -224,7 +226,7 @@ inventoryStateCode = AVAILABLE
 saleIntentCode = SELLABLE
 newOrUsed = N or U
 completeness = C or I
-primary BrickLink catalog link exists
+a BrickLink catalog link exists (primary, or secondary for a wooden toy)
 ```
 
 Promote sale intent explicitly when possible:
@@ -268,7 +270,9 @@ order by iieci.item_inventory_id, iieci.is_primary desc;
 
 The service requires a BrickLink link for the requested draft. An explicit
 `externalCatalogItemId` must belong to the inventory row and must be a BrickLink row;
-when it is omitted, the service uses the primary BrickLink link.
+when it is omitted, the service uses the primary BrickLink link, or else the item's only BrickLink
+link (the secondary link of a wooden toy). An item with several BrickLink links and no primary one
+needs the link named.
 
 `external_unique_key` is BrickLink's internal `idItem`, not the user-facing item
 number. A null internal key does not automatically mean that the item is unmappable:
@@ -313,7 +317,7 @@ Content-Type: application/json
 }
 ```
 
-Use the real item and linked catalog IDs for the request. For BrickLink sets,
+Use the real item and linked catalog IDs for the request. For BrickLink sets, gear and books,
 `colorId=0` means that color does not apply; color-specific catalog items use the
 appropriate positive color ID. The shared BrickLink color policy and the active
 catalog item type are authoritative.
@@ -415,7 +419,8 @@ Common blockers:
 | `INVENTORY_INACTIVE` | Set the item active after correcting its state. |
 | `INVENTORY_NOT_SELLABLE` | Promote sale intent to `SELLABLE`. |
 | `INVENTORY_NOT_AVAILABLE` | Correct the physical inventory state to `AVAILABLE`. |
-| `MISSING_PRIMARY_BRICKLINK_CATALOG_LINK` | Repair the item-to-catalog mapping. |
+| `EXCLUDED_FROM_BRICKLINK` | Nothing to fix: the item has no BrickLink catalog entry and is not sold on BrickLink. If BrickLink does list it, add the BrickLink item as a secondary link. |
+| `AMBIGUOUS_BRICKLINK_CATALOG_LINK` | The item has several BrickLink links and none is primary; name one with `externalCatalogItemId`. |
 | `MISSING_MARKETPLACE_LISTING_DRAFT` | Create the local draft. |
 | `INITIAL_PRICE_PENDING` | Non-fixed local `DRAFT` has no price; wait for Pricing Plane apply. |
 | `MISSING_FIXED_UNIT_PRICE` | A null price is not valid for the current fixed/non-draft state. |
