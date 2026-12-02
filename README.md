@@ -124,7 +124,10 @@ BrickLink color semantics:
 
 - SET catalog items use `colorId=0` (`Not Applicable`). A missing SET color is normalized to `0`; a nonzero SET
   color is rejected.
-- Color-specific BrickLink item types require a positive `colorId` before a draft can become sync-ready.
+- GEAR and BOOK catalog items need no color: a missing `colorId` is normalized to `0`, and a positive one is
+  kept. A wooden toy is listed from its BrickLink "Toy, Early" item, which is gear.
+- The other BrickLink item types (parts, minifigures) require a positive `colorId` before a draft can become
+  sync-ready.
 - The service applies this policy on both draft create/update and readiness evaluation, using the shared
   `lego-data` `BricklinkInventoryColorPolicy`.
 

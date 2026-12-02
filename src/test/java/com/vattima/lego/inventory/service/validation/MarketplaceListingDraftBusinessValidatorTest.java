@@ -56,7 +56,7 @@ class MarketplaceListingDraftBusinessValidatorTest {
         List<MarketplaceListingReadinessIssue> blockers = validator.hardBlockers(
                 inventory("KEEP", "RESERVED_FOR_ORDER", false),
                 "BRICKLINK",
-                Set.of(),
+                Set.of(primaryBricklinkCatalogLink(303)),
                 null,
                 null,
                 properties
@@ -67,13 +67,41 @@ class MarketplaceListingDraftBusinessValidatorTest {
                         "INVENTORY_INACTIVE",
                         "INVENTORY_NOT_SELLABLE",
                         "INVENTORY_NOT_AVAILABLE",
-                        "MISSING_PRIMARY_BRICKLINK_CATALOG_LINK",
                         "MISSING_MARKETPLACE_LISTING_DRAFT"
                 );
     }
 
     @Test
-    void aWoodenToyIsNotReadyForBricklinkWithOrWithoutASecondaryBricklinkLink() {
+    void anItemWithoutABricklinkLinkIsExcludedFromBricklinkAndNothingElseIsReported() {
+        List<MarketplaceListingReadinessIssue> blockers = validator.hardBlockers(
+                inventory("KEEP", "RESERVED_FOR_ORDER", false),
+                "BRICKLINK",
+                Set.of(),
+                null,
+                null,
+                properties
+        );
+
+        assertThat(blockers).singleElement().satisfies(blocker -> {
+            assertThat(blocker.getCode()).isEqualTo("EXCLUDED_FROM_BRICKLINK");
+            assertThat(blocker.getMessage())
+                    .isEqualTo("This item has no BrickLink catalog entry, so it is not sold on BrickLink. Nothing needs fixing.");
+        });
+    }
+
+    @Test
+    void severalBricklinkLinksWithoutAPrimaryOneNeedTheLinkNamed() {
+        Set<ItemInventoryExternalCatalogItem> links = Set.of(bricklinkCatalogLink(303, false), bricklinkCatalogLink(304, false));
+
+        assertThat(validator.hardBlockers(inventory("SELLABLE", "AVAILABLE", true), "BRICKLINK", links, null, null, properties))
+                .extracting("code")
+                .containsExactly("AMBIGUOUS_BRICKLINK_CATALOG_LINK", "MISSING_MARKETPLACE_LISTING_DRAFT");
+        assertThat(validator.findBricklinkCatalogLink(links, null)).isEmpty();
+        assertThat(validator.findBricklinkCatalogLink(links, 304)).isPresent();
+    }
+
+    @Test
+    void aWoodenToyIsListedThroughItsSecondaryBricklinkLinkAndExcludedWithoutOne() {
         ItemInventoryExternalCatalogItem woodenEntry = ItemInventoryExternalCatalogItem.builder()
                 .externalCatalogItemId(7001)
                 .primary(true)
@@ -83,13 +111,30 @@ class MarketplaceListingDraftBusinessValidatorTest {
                         .build())
                 .build();
 
-        for (Set<ItemInventoryExternalCatalogItem> links : List.of(
-                Set.of(woodenEntry),
-                Set.of(woodenEntry, bricklinkCatalogLink(303, false)))) {
-            assertThat(validator.hardBlockers(inventory("SELLABLE", "AVAILABLE", true), "BRICKLINK", links, null, null, properties))
-                    .extracting("code")
-                    .contains("MISSING_PRIMARY_BRICKLINK_CATALOG_LINK");
-        }
+        assertThat(validator.hardBlockers(
+                inventory("SELLABLE", "AVAILABLE", true), "BRICKLINK", Set.of(woodenEntry), null, null, properties))
+                .extracting("code")
+                .containsExactly("EXCLUDED_FROM_BRICKLINK");
+
+        ItemInventoryExternalCatalogItem toyEarly = bricklinkCatalogLink(303, false);
+        toyEarly.getExternalCatalogItem().setItemTypeCode("G");
+        Set<ItemInventoryExternalCatalogItem> withBricklink = Set.of(woodenEntry, toyEarly);
+
+        assertThat(validator.hasBricklinkCatalogLink(withBricklink)).isTrue();
+        assertThat(validator.findBricklinkCatalogLink(withBricklink, null)).contains(toyEarly);
+        assertThat(validator.hardBlockers(
+                inventory("SELLABLE", "AVAILABLE", true), "BRICKLINK", withBricklink, null, null, properties))
+                .extracting("code")
+                .containsExactly("MISSING_MARKETPLACE_LISTING_DRAFT");
+        // A gear lot needs no color: the draft is ready with none given.
+        assertThat(validator.hardBlockers(
+                inventory("SELLABLE", "AVAILABLE", true),
+                "BRICKLINK",
+                withBricklink,
+                listing(101, new BigDecimal("12.00"), "DRAFT"),
+                BricklinkMarketplaceListing.builder().marketplaceListingId(101).isStockRoom(true).stockRoomId("C").build(),
+                properties))
+                .isEmpty();
     }
 
     @Test
