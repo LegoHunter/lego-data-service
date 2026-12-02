@@ -1,5 +1,9 @@
 package com.vattima.lego.inventory.service.impl;
 
+import io.legohunter.data.dto.ExternalCatalogItem;
+import io.legohunter.data.dao.CatalogLinkRuleException;
+import io.legohunter.data.dao.MarketplaceListingDao;
+import io.legohunter.data.dao.ExternalCatalogItemDao;
 import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import com.vattima.lego.inventory.service.validation.SeedSourceIntakeGuard;
 import com.vattima.lego.inventory.service.validation.TransactionCurrencyRules;
@@ -74,6 +78,8 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private static final String INVENTORY_STATE_AVAILABLE = "AVAILABLE";
     private static final String SALE_INTENT_KEEP = "KEEP";
     private static final String COST_TYPE_PRICE = "PRICE";
+    private static final String LISTING_STATUS_REMOVED = "REMOVED";
+    private static final String LISTING_STATUS_ENDED = "ENDED";
 
     private final ConditionDao conditionDao;
     private final ItemInventoryDao itemInventoryDao;
@@ -90,6 +96,8 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private final ItemInventorySeedSourceDao itemInventorySeedSourceDao;
     private final SeedSourceIntakeGuard seedSourceIntakeGuard;
     private final CatalogIdentityResolver catalogIdentityResolver;
+    private final ExternalCatalogItemDao externalCatalogItemDao;
+    private final MarketplaceListingDao marketplaceListingDao;
 
     @Override
     @Transactional
@@ -350,6 +358,38 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     public ItemInventory makeCatalogLinkPrimary(Integer itemInventoryId, Integer externalCatalogItemId) {
         requireInventory(itemInventoryId);
         itemInventoryExternalCatalogItemDao.makePrimary(itemInventoryId, externalCatalogItemId);
+        return requireInventory(itemInventoryId);
+    }
+
+    @Override
+    @Transactional
+    public ItemInventory replaceCatalogLink(Integer itemInventoryId, Integer externalCatalogItemId,
+                                            Integer replacementExternalCatalogItemId) {
+        requireInventory(itemInventoryId);
+        ExternalCatalogItem replacement = externalCatalogItemDao.findByExternalCatalogItemId(replacementExternalCatalogItemId)
+                .orElseThrow(() -> new NotFoundException("Catalog item was not found: " + replacementExternalCatalogItemId));
+        if (Boolean.TRUE.equals(replacement.getNoLongerListed())) {
+            throw new CatalogLinkRuleException("Catalog item %d (%s) is itself no longer listed by its catalog"
+                    .formatted(replacementExternalCatalogItemId, replacement.getExternalItemKey()));
+        }
+        itemInventoryExternalCatalogItemDao.findByItemInventoryIdAndExternalCatalogItemId(itemInventoryId, externalCatalogItemId)
+                .map(ItemInventoryExternalCatalogItem::getExternalCatalogItem)
+                .filter(replaced -> !Objects.equals(replaced.getExternalServiceId(), replacement.getExternalServiceId()))
+                .ifPresent(replaced -> {
+                    throw new CatalogLinkRuleException(
+                            "Catalog item %d belongs to another catalog than the link it would replace (catalog item %d)"
+                                    .formatted(replacementExternalCatalogItemId, externalCatalogItemId));
+                });
+        // Refuses an unknown link, the primary link, and a catalog item the item is already linked to.
+        itemInventoryExternalCatalogItemDao.replaceSecondary(itemInventoryId, externalCatalogItemId, replacementExternalCatalogItemId);
+        marketplaceListingDao.findByItemInventoryId(itemInventoryId).stream()
+                .filter(listing -> Objects.equals(listing.getExternalCatalogItemId(), externalCatalogItemId))
+                .filter(listing -> !LISTING_STATUS_REMOVED.equals(listing.getListingStatusCode())
+                        && !LISTING_STATUS_ENDED.equals(listing.getListingStatusCode()))
+                .forEach(listing -> {
+                    listing.setExternalCatalogItemId(replacementExternalCatalogItemId);
+                    marketplaceListingDao.update(listing);
+                });
         return requireInventory(itemInventoryId);
     }
 

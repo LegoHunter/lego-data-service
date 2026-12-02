@@ -1,5 +1,10 @@
 package com.vattima.lego.inventory.service.impl;
 
+import static org.mockito.Mockito.never;
+import io.legohunter.data.dto.MarketplaceListing;
+import io.legohunter.data.dao.CatalogLinkRuleException;
+import io.legohunter.data.dao.MarketplaceListingDao;
+import io.legohunter.data.dao.ExternalCatalogItemDao;
 import com.vattima.lego.inventory.service.dto.SeedSourceRequest;
 import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import com.vattima.lego.inventory.service.validation.SeedSourceIntakeGuard;
@@ -86,6 +91,8 @@ class ItemInventoryServiceImplTest {
     @Spy private InventoryAcquisitionBusinessValidator inventoryAcquisitionBusinessValidator = new InventoryAcquisitionBusinessValidator();
     @Mock private ItemInventorySeedSourceDao itemInventorySeedSourceDao;
     @Mock private SeedSourceIntakeGuard seedSourceIntakeGuard;
+    @Mock private ExternalCatalogItemDao externalCatalogItemDao;
+    @Mock private MarketplaceListingDao marketplaceListingDao;
 
     @InjectMocks
     private ItemInventoryServiceImpl service;
@@ -649,6 +656,69 @@ class ItemInventoryServiceImplTest {
         assertThatThrownBy(() -> service.makeCatalogLinkPrimary(404, 9))
                 .isInstanceOf(NotFoundException.class);
         verifyNoInteractions(itemInventoryExternalCatalogItemDao);
+    }
+
+    @Test
+    void replaceCatalogLinkMovesTheLinkAndTheOpenListingsThatNamedIt() {
+        ItemInventory item = new ItemInventory();
+        item.setItemInventoryId(981);
+        when(itemInventoryDao.findByItemInventoryId(981)).thenReturn(Optional.of(item));
+        when(externalCatalogItemDao.findByExternalCatalogItemId(142344)).thenReturn(Optional.of(
+                ExternalCatalogItem.builder().externalCatalogItemId(142344).externalServiceId(2).externalItemKey("330")
+                        .noLongerListed(false).build()));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryIdAndExternalCatalogItemId(981, 1771)).thenReturn(Optional.of(
+                ItemInventoryExternalCatalogItem.builder().itemInventoryId(981).externalCatalogItemId(1771).primary(false)
+                        .externalCatalogItem(ExternalCatalogItem.builder().externalCatalogItemId(1771).externalServiceId(2)
+                                .externalItemKey("ferry").noLongerListed(true).build())
+                        .build()));
+        MarketplaceListing draft = MarketplaceListing.builder().marketplaceListingId(1).itemInventoryId(981)
+                .externalCatalogItemId(1771).listingStatusCode("DRAFT").build();
+        MarketplaceListing removed = MarketplaceListing.builder().marketplaceListingId(2).itemInventoryId(981)
+                .externalCatalogItemId(1771).listingStatusCode("REMOVED").build();
+        MarketplaceListing otherLink = MarketplaceListing.builder().marketplaceListingId(3).itemInventoryId(981)
+                .externalCatalogItemId(55).listingStatusCode("ACTIVE").build();
+        when(marketplaceListingDao.findByItemInventoryId(981)).thenReturn(Set.of(draft, removed, otherLink));
+
+        assertThat(service.replaceCatalogLink(981, 1771, 142344)).isSameAs(item);
+
+        verify(itemInventoryExternalCatalogItemDao).replaceSecondary(981, 1771, 142344);
+        // The open listing follows the link. The removed one keeps the number it had.
+        assertThat(draft.getExternalCatalogItemId()).isEqualTo(142344);
+        assertThat(removed.getExternalCatalogItemId()).isEqualTo(1771);
+        assertThat(otherLink.getExternalCatalogItemId()).isEqualTo(55);
+        verify(marketplaceListingDao).update(draft);
+        verify(marketplaceListingDao, never()).update(removed);
+        verify(marketplaceListingDao, never()).update(otherLink);
+    }
+
+    @Test
+    void replaceCatalogLinkRefusesAReplacementThatIsUnknownOrGoneOrOfAnotherCatalog() {
+        ItemInventory item = new ItemInventory();
+        item.setItemInventoryId(981);
+        when(itemInventoryDao.findByItemInventoryId(981)).thenReturn(Optional.of(item));
+        when(externalCatalogItemDao.findByExternalCatalogItemId(404)).thenReturn(Optional.empty());
+        when(externalCatalogItemDao.findByExternalCatalogItemId(1772)).thenReturn(Optional.of(
+                ExternalCatalogItem.builder().externalCatalogItemId(1772).externalServiceId(2).externalItemKey("crane")
+                        .noLongerListed(true).build()));
+        when(externalCatalogItemDao.findByExternalCatalogItemId(7001)).thenReturn(Optional.of(
+                ExternalCatalogItem.builder().externalCatalogItemId(7001).externalServiceId(1).externalItemKey("330-ferry-1957")
+                        .noLongerListed(false).build()));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryIdAndExternalCatalogItemId(981, 1771)).thenReturn(Optional.of(
+                ItemInventoryExternalCatalogItem.builder().itemInventoryId(981).externalCatalogItemId(1771).primary(false)
+                        .externalCatalogItem(ExternalCatalogItem.builder().externalCatalogItemId(1771).externalServiceId(2).build())
+                        .build()));
+
+        assertThatThrownBy(() -> service.replaceCatalogLink(981, 1771, 404))
+                .isInstanceOf(NotFoundException.class)
+                .hasMessage("Catalog item was not found: 404");
+        assertThatThrownBy(() -> service.replaceCatalogLink(981, 1771, 1772))
+                .isInstanceOf(CatalogLinkRuleException.class)
+                .hasMessage("Catalog item 1772 (crane) is itself no longer listed by its catalog");
+        assertThatThrownBy(() -> service.replaceCatalogLink(981, 1771, 7001))
+                .isInstanceOf(CatalogLinkRuleException.class)
+                .hasMessage("Catalog item 7001 belongs to another catalog than the link it would replace (catalog item 1771)");
+        verify(itemInventoryExternalCatalogItemDao, never()).replaceSecondary(any(), any(), any());
+        verifyNoInteractions(marketplaceListingDao);
     }
 
     @Test

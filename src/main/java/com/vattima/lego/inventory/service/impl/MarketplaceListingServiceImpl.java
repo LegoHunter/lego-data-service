@@ -132,6 +132,7 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 .fixedPrice(Boolean.TRUE.equals(request.getFixedPrice()))
                 .build();
         lotDescriptionBlocker(listing).ifPresent(blockers::add);
+        validator.noLongerListedBlocker(catalogLink).ifPresent(blockers::add);
         colorBlocker(
                 catalogLink.getExternalCatalogItem().getItemTypeCode(),
                 request.getBricklink() == null ? null : request.getBricklink().getColorId()
@@ -260,6 +261,9 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                     "Marketplace listing must have its selected BrickLink catalog link"
             ));
         } else {
+            if (!validator.isOnBricklink(listing)) {
+                validator.noLongerListedBlocker(selectedLink.get()).ifPresent(blockers::add);
+            }
             Integer requestedColorId = request.getBricklink() == null ? null : request.getBricklink().getColorId();
             colorBlocker(
                     selectedLink.get().getExternalCatalogItem().getItemTypeCode(),
@@ -388,7 +392,9 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         );
         List<MarketplaceListingReadinessIssue> warnings = validator.warnings(
                 itemInventory,
-                itemInventoryPhotoDao.findByItemInventoryId(itemInventoryId)
+                itemInventoryPhotoDao.findByItemInventoryId(itemInventoryId),
+                catalogLinks,
+                listing.orElse(null)
         );
         return MarketplaceListingReadinessResponse.builder()
                 .itemInventoryId(itemInventoryId)
