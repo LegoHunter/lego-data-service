@@ -2,6 +2,7 @@ package com.vattima.lego.inventory.service.advice;
 
 import com.vattima.lego.inventory.service.dto.ApiErrorResponse;
 import com.vattima.lego.inventory.service.dto.ApiValidationError;
+import com.vattima.lego.inventory.service.exception.CatalogEntryRuleException;
 import com.vattima.lego.inventory.service.exception.DuplicatePartyException;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.dto.MarketplaceListingBlockedResponse;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.List;
 import java.util.Set;
@@ -76,6 +78,33 @@ public class ItemInventoryControllerAdvice {
                 .errors(List.of(ApiValidationError.builder()
                         .message(e.getMessage())
                         .code("CATALOG_LINK_RULE")
+                        .build()))
+                .build());
+    }
+
+    /**
+     * A change to a catalog entry or its pictures that the catalog's rules refuse: 409 with the reason.
+     * Nothing was written.
+     */
+    @ExceptionHandler(CatalogEntryRuleException.class)
+    public ResponseEntity<ApiErrorResponse> catalogEntryRuleHandler(CatalogEntryRuleException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiErrorResponse.builder()
+                .message("Request conflicts with the catalog's rules")
+                .errors(List.of(ApiValidationError.builder()
+                        .message(e.getMessage())
+                        .code("CATALOG_ENTRY_RULE")
+                        .build()))
+                .build());
+    }
+
+    /** An upload larger than the service accepts: 413. */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiErrorResponse> uploadTooLargeHandler(MaxUploadSizeExceededException e) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(ApiErrorResponse.builder()
+                .message("Upload is too large")
+                .errors(List.of(ApiValidationError.builder()
+                        .message("The uploaded file is larger than this service accepts")
+                        .code("UPLOAD_TOO_LARGE")
                         .build()))
                 .build());
     }
