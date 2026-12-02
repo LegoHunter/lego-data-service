@@ -99,7 +99,7 @@ The important item fields are:
 
 ```json
 {
-  "itemNumber": "<BRICKLINK_ITEM_NUMBER>",
+  "itemNumber": "<CATALOG_ITEM_KEY>",
   "description": "<optional local description>",
   "boxNumber": 1,
   "newOrUsed": "N",
@@ -124,8 +124,10 @@ The important item fields are:
 }
 ```
 
-**Which catalog entry identifies the item.** `itemNumber` on its own is a BrickLink item number. To
-record an item against another catalog, name the catalog, or give the entry's id:
+**Which catalog entry identifies the item.** An item is identified by one catalog entry, of any catalog:
+a BrickLink set, gear item or book, or an entry of LEGO's wooden toys catalog. `itemNumber` is that
+entry's key. Without a catalog named it is looked up in BrickLink (`7750-1`). To record an item against
+another catalog, name the catalog, or give the entry's id:
 
 ```json
 { "catalogServiceCode": "LEGO", "itemNumber": "330-ferry-1957", "secondaryBricklinkItemNumber": "330" }
@@ -227,8 +229,9 @@ Intake invariants are deliberately strict:
   are compared in USD, with costs in the other currency converted at the effective
   rate of the payments (what they settled in the other currency divided by what that
   cost in USD), within one cent per converted line.
-- The BrickLink item number must resolve to a catalog item. Intake creates the primary
-  `item_inventory_external_catalog_item` link.
+- The item's catalog entry must exist, in the catalog the request names (BrickLink when it names
+  none). Intake creates the primary `item_inventory_external_catalog_item` link to it, and a secondary
+  link when the request also names BrickLink's item for a toy identified by another catalog.
 
 The normal persisted initial state is:
 
@@ -310,21 +313,27 @@ description, condition, cost, physical state, or sale intent does not call Brick
 
 ## 5. Catalog-link verification
 
-The draft API accepts a linked `externalCatalogItemId`, not an arbitrary BrickLink
-catalog-table primary key. To inspect the mapping for one or more inventory rows:
+The draft API accepts a linked `externalCatalogItemId`, not an arbitrary catalog-table
+primary key. To inspect the mapping for one or more inventory rows:
 
 ```sql
+-- catalog_item_key is a BrickLink item number for a BrickLink entry (service BRICKLINK) and the entry
+-- key for a wooden toys entry (service LEGO, item type W). catalog_unique_key is BrickLink's internal
+-- id, or LEGO's id of the entry.
 select iieci.item_inventory_id,
        iieci.external_catalog_item_id,
        iieci.is_primary,
-       eci.external_item_key as bricklink_item_number,
+       es.service_code as catalog,
+       eci.external_item_key as catalog_item_key,
        eci.item_type_code,
-       eci.external_unique_key as bricklink_internal_id
+       eci.external_unique_key as catalog_unique_key
 from item_inventory_external_catalog_item iieci
 join external_catalog_item eci
   on eci.external_catalog_item_id = iieci.external_catalog_item_id
+join external_service es
+  on es.external_service_id = eci.external_service_id
 where iieci.item_inventory_id in (<item_inventory_id> )
-  and eci.external_service_id = 2
+  -- add "and es.service_code = 'BRICKLINK'" to see only the links a BrickLink draft can use
 order by iieci.item_inventory_id, iieci.is_primary desc;
 ```
 
@@ -473,8 +482,9 @@ validates it during remote synchronization. `privateNotes` remain local operator
 and are not sent to BrickLink.
 
 Before the first remote create, PATCH changes are included in the `LISTING_CREATE`
-payload. A draft's title defaults to the BrickLink catalog item name when the create
-request gives none.
+payload. A draft's title defaults to the name of the BrickLink catalog item the draft is
+made from when the create request gives none. For a wooden toy that is its secondary
+BrickLink link.
 
 After the listing has a BrickLink inventory ID, a PATCH that changes what its lot should
 show as **Description** (the listing `description`, or else its `title`) queues a
