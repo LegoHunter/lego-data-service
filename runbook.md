@@ -155,6 +155,56 @@ record an item against another catalog, name the catalog, or give the entry's id
 
 `POST /api/v1/transactions`, the older intake path, records BrickLink items only.
 
+### A wooden toy LEGO's catalog does not list
+
+Add a custom entry first, then take the item in against it.
+
+1. Check that the catalog really has no entry: `GET /api/v1/items/lego-wooden-toys?productNumber=27` and
+   `?title=locomotive`.
+2. Add the entry. Choose a key in the style of LEGO's: number, toy and year in lower-case words joined by
+   hyphens.
+
+   ```bash
+   curl -X POST "$SERVICE/api/v1/items/lego-wooden-toys" -H "Content-Type: application/json" -d '{
+     "externalItemKey": "27-locomotive-1936",
+     "productNumber": "27",
+     "englishTitle": "Locomotive",
+     "originalTitle": "Lokomotiv",
+     "launchYearText": "1936"
+   }'
+   ```
+
+   The answer carries the entry's `externalCatalogItemId`.
+3. Take the item in with `"catalogServiceCode": "LEGO", "itemNumber": "27-locomotive-1936"`, or with the
+   id, as for any other wooden toy.
+
+- Correct a custom entry with `PUT /api/v1/items/lego-wooden-toys/{externalCatalogItemId}` and the same
+  body. The request replaces every field, so send the ones that stay as well.
+- A custom entry is never changed by a capture load. If LEGO later publishes the same toy, the two entries
+  exist side by side; the load report lists LEGO's new entry, and moving the item to it is your decision.
+- A key that another entry uses is a 409. One of LEGO's entries cannot be edited (409).
+
+### Adding a picture from another source to an entry
+
+Any entry can carry extra pictures, LEGO's entries included.
+
+```bash
+curl -X POST "$SERVICE/api/v1/items/lego-wooden-toys/12345/images" \
+  -F "file=@ferry-box.jpg" \
+  -F "sourceNote=Posted by a collector in a community group, 2026" \
+  -F "sourceUrl=https://example.org/post/1"
+```
+
+- `sourceNote` is required: record who made or posted the picture, and where. `sourceUrl` is optional.
+- The picture is stored byte for byte with `imageSource` `CUSTOM`, after the pictures the entry has.
+  A capture load never moves or removes it.
+- The same picture is not stored twice for one entry (409). A file over 20 MB is refused.
+- List an entry's pictures with `GET .../{externalCatalogItemId}/images`; fetch one with
+  `GET .../images/{imageId} --output picture.jpg`.
+- Remove a picture you added with `DELETE .../images/{imageId}`. One of LEGO's pictures cannot be
+  removed (409).
+- Pictures belong to LEGO or to whoever made them. They stay inside the system and are never published.
+
 The outer request also needs a transaction date, parties, a supported platform, at
 least one item, item/transaction costs, and payments. `platformName` and
 `transactionPlatformName` are accepted aliases; if both are supplied they must match.
