@@ -1,6 +1,9 @@
 package com.vattima.lego.inventory.service.advice;
 
 import com.vattima.lego.inventory.service.dto.ApiErrorResponse;
+import com.vattima.lego.inventory.service.dto.MarketplaceListingBlockedResponse;
+import com.vattima.lego.inventory.service.dto.MarketplaceListingReadinessIssue;
+import com.vattima.lego.inventory.service.exception.MarketplaceListingBlockedException;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import jakarta.validation.ConstraintViolation;
@@ -41,6 +44,22 @@ class ItemInventoryControllerAdviceTest {
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().getMessage()).isEqualTo("A matching party already exists");
         assertThat(response.getBody().getErrors()).containsExactly(match);
+    }
+
+    @Test
+    void aRefusedMarketplaceListingActionReturnsBadRequestWithOneEntryPerBlocker() {
+        MarketplaceListingReadinessIssue inactive = MarketplaceListingReadinessIssue.builder()
+                .code("INVENTORY_INACTIVE").severity("BLOCKER").message("Inventory item must be active").build();
+        MarketplaceListingReadinessIssue price = MarketplaceListingReadinessIssue.builder()
+                .code("INVALID_UNIT_PRICE").severity("BLOCKER").message("Price must be positive").build();
+
+        ResponseEntity<MarketplaceListingBlockedResponse> response = advice.marketplaceListingBlockedHandler(
+                new MarketplaceListingBlockedException("Marketplace listing draft was not created", List.of(inactive, price)));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getMessage()).isEqualTo("Marketplace listing draft was not created");
+        assertThat(response.getBody().getBlockers()).containsExactly(inactive, price);
     }
 
     @Test

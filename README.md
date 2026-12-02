@@ -97,6 +97,7 @@ Phase 3/4 marketplace listing draft/readiness behavior:
 - `DELETE /api/v1/marketplace-listings/{marketplaceListingId}` marks one local listing draft `REMOVED`.
 - `GET /api/v1/marketplace-listings/{marketplaceListingId}/sync-request-preview` previews whether a local BrickLink draft can create a durable `LISTING_CREATE` sync request.
 - `POST /api/v1/marketplace-listings/{marketplaceListingId}/sync-requests` creates a pending local `LISTING_CREATE` sync request when readiness has no blockers.
+- A refused draft creation, draft change or sync request answers `400` with `message` and a `blockers` array: one entry per failing check, each with `code`, `severity` and `message`, the same entries readiness and the preview report. Every failing check is reported at once and nothing is written. Readiness and the preview answer `200` with their `blockers`, because "not ready" is their answer, not an error.
 - `GET /api/v1/marketplace-listings/{marketplaceListingId}/sync-requests` lists sync requests for one marketplace listing.
 - `GET /api/v1/marketplace-listings/sync-requests/{marketplaceListingSyncRequestId}` returns one sync request.
 - `PATCH /api/v1/marketplace-listings/sync-requests/{marketplaceListingSyncRequestId}/cancel` cancels a pending sync request.

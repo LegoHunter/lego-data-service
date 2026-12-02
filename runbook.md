@@ -351,21 +351,47 @@ If the operator already knows the price, send a positive value. `0` is invalid.
 
 The create request requires `itemInventoryId`, `marketplaceCode`, and `currencyCode`.
 `unitPrice` accepts null only because the request is being used for non-fixed Pricing
-Plane onboarding. A request with a missing catalog link returns a business validation
-error such as:
+Plane onboarding.
+
+A draft that cannot be created or changed is refused with a 400 and nothing is written.
+The body names every failing check at once, one `blockers` entry per check, in the same
+shape readiness and the sync preview use:
 
 ```json
 {
-  "message": "Business rule validation failed",
-  "errors": [
+  "message": "Marketplace listing draft was not created",
+  "blockers": [
     {
-      "field": null,
-      "message": "Inventory item must have a BrickLink catalog link for the requested draft",
-      "code": "BUSINESS_RULE"
+      "code": "INVENTORY_NOT_SELLABLE",
+      "severity": "BLOCKER",
+      "message": "Inventory item must have saleIntentCode SELLABLE before creating a marketplace listing draft"
+    },
+    {
+      "code": "INVALID_BRICKLINK_COLOR_ID",
+      "severity": "BLOCKER",
+      "message": "BrickLink SET inventory must use colorId 0 (Not Applicable)"
     }
   ]
 }
 ```
+
+A change to a draft (`PATCH`) answers the same way with the message
+`Marketplace listing draft was not updated`.
+
+| Code in a refused draft | Meaning |
+|---|---|
+| `UNSUPPORTED_MARKETPLACE` | Only `BRICKLINK` drafts are supported. |
+| `EXCLUDED_FROM_BRICKLINK` | The item has no BrickLink catalog entry. Reported alone. |
+| `AMBIGUOUS_BRICKLINK_CATALOG_LINK` | Several BrickLink links, none primary, and the request names none. |
+| `BRICKLINK_CATALOG_LINK_NOT_FOUND` | The link the request names, or the draft's own link, is not a BrickLink link of the item. |
+| `INVENTORY_INACTIVE`, `INVENTORY_NOT_SELLABLE`, `INVENTORY_NOT_AVAILABLE` | The item's state does not allow a draft. |
+| `OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS` | The item already has an open listing for the marketplace. |
+| `BRICKLINK_DESCRIPTION_TOO_LONG` | The lot Description would exceed BrickLink's limit. |
+| `MISSING_BRICKLINK_COLOR_ID`, `INVALID_BRICKLINK_COLOR_ID` | The color does not fit the item type. |
+
+Readiness and the sync preview are questions, so they answer 200 and carry their
+`blockers` in the body. A draft that was written also answers 200, with the blockers
+that still stand before a lot can be created under `readiness`.
 
 ## 7. Draft read, update, and removal
 
@@ -474,6 +500,10 @@ The service rejects a create request when:
 - the sync type is not `LISTING_CREATE`;
 - a BrickLink remote inventory ID is already stored; or
 - a pending/claimed create request already exists.
+
+A rejected request answers 400 with the message
+`Marketplace listing is not ready for LISTING_CREATE sync` and the same `blockers` list
+the preview shows, one entry per blocker with its code and message. No request is stored.
 
 Only `PENDING` requests can be cancelled. A blocked or failed request should be
 investigated first; fixing the underlying data does not automatically reset that old
