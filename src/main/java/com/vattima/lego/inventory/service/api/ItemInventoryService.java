@@ -61,4 +61,11 @@ public interface ItemInventoryService {
      * The item keeps exactly one primary link.
      */
     ItemInventory makeCatalogLinkPrimary(Integer itemInventoryId, Integer externalCatalogItemId);
+
+    /**
+     * Moves a secondary catalog link of the item to another catalog item of the same catalog and returns the
+     * item. For an item its catalog renumbered. The item's open listings that named the old catalog item name
+     * the new one afterwards; ended and removed listings keep the old one.
+     */
+    ItemInventory replaceCatalogLink(Integer itemInventoryId, Integer externalCatalogItemId, Integer replacementExternalCatalogItemId);
 }

@@ -312,6 +312,58 @@ class MarketplaceListingDraftBusinessValidatorTest {
         assertThat(validator.isOpenListing(ended)).isFalse();
     }
 
+    @Test
+    void aLinkToAnItemBricklinkNoLongerListsBlocksANewLotAndOnlyWarnsForAPublishedOne() {
+        ItemInventoryExternalCatalogItem ferry = bricklinkCatalogLink(303, false);
+        ferry.getExternalCatalogItem().setItemTypeCode("G");
+        ferry.getExternalCatalogItem().setExternalItemKey("ferry");
+        ferry.getExternalCatalogItem().setItemName("Wooden Car Ferry");
+        ferry.getExternalCatalogItem().setNoLongerListed(true);
+        Set<ItemInventoryExternalCatalogItem> links = Set.of(ferry);
+        ItemInventory sellable = inventory("SELLABLE", "AVAILABLE", true);
+        BricklinkMarketplaceListing stockroom = BricklinkMarketplaceListing.builder()
+                .marketplaceListingId(101).isStockRoom(true).stockRoomId("C").build();
+        String message = "BrickLink no longer lists item ferry (Wooden Car Ferry): it was renumbered or removed. "
+                + "Replace the item's catalog link with the current BrickLink item.";
+
+        // No draft yet, and a draft: the lot is still to be created, and BrickLink would refuse it.
+        assertThat(validator.hardBlockers(sellable, "BRICKLINK", links, null, null, properties))
+                .extracting("code")
+                .containsExactly("BRICKLINK_ITEM_NO_LONGER_LISTED", "MISSING_MARKETPLACE_LISTING_DRAFT");
+        MarketplaceListing draft = listing(101, new BigDecimal("365.50"), "DRAFT");
+        assertThat(validator.hardBlockers(sellable, "BRICKLINK", links, draft, stockroom, properties))
+                .singleElement()
+                .satisfies(blocker -> {
+                    assertThat(blocker.getCode()).isEqualTo("BRICKLINK_ITEM_NO_LONGER_LISTED");
+                    assertThat(blocker.getSeverity()).isEqualTo("BLOCKER");
+                    assertThat(blocker.getMessage()).isEqualTo(message);
+                });
+        assertThat(validator.warnings(sellable, Set.of(photo()), links, draft)).isEmpty();
+
+        // A lot BrickLink already holds is not blocked: it gets a warning.
+        MarketplaceListing published = listing(101, new BigDecimal("365.50"), "ACTIVE");
+        published.setExternalListingId("573208734");
+        assertThat(validator.hardBlockers(sellable, "BRICKLINK", links, published, stockroom, properties)).isEmpty();
+        assertThat(validator.warnings(sellable, Set.of(photo()), links, published))
+                .singleElement()
+                .satisfies(warning -> {
+                    assertThat(warning.getCode()).isEqualTo("BRICKLINK_ITEM_NO_LONGER_LISTED");
+                    assertThat(warning.getSeverity()).isEqualTo("WARN");
+                    assertThat(warning.getMessage()).isEqualTo(message + " The lot is already on BrickLink and stays as it is.");
+                });
+
+        // A listed item, or one read without the flag, is neither.
+        ferry.getExternalCatalogItem().setNoLongerListed(false);
+        assertThat(validator.hardBlockers(sellable, "BRICKLINK", links, draft, stockroom, properties)).isEmpty();
+        ferry.getExternalCatalogItem().setNoLongerListed(null);
+        assertThat(validator.hardBlockers(sellable, "BRICKLINK", links, draft, stockroom, properties)).isEmpty();
+        assertThat(validator.warnings(sellable, Set.of(photo()), links, published)).isEmpty();
+    }
+
+    private static ItemInventoryPhoto photo() {
+        return ItemInventoryPhoto.builder().itemInventoryId(202).md5("photo-md5").status(PhotoStatus.PROCESSED).build();
+    }
+
     private ItemInventory inventory(String saleIntentCode, String inventoryStateCode, boolean active) {
         ItemInventory inventory = new ItemInventory();
         inventory.setItemInventoryId(202);

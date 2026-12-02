@@ -223,6 +223,27 @@ class CatalogIdentityResolverTest {
         assertThat(CatalogIdentityResolver.catalogOf(" lego ")).isEqualTo(ExternalService.Service.LEGO);
     }
 
+    @Test
+    void anItemItsCatalogNoLongerListsIsRefusedForANewLink() {
+        ExternalCatalogItem ferry = catalogItem(1771, BRICKLINK, "ferry");
+        ferry.setItemName("Wooden Car Ferry");
+        ferry.setNoLongerListed(true);
+        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK, "ferry")).thenReturn(Optional.of(ferry));
+        when(externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(LEGO, "330-ferry-1957"))
+                .thenReturn(Optional.of(catalogItem(7001, LEGO, "330-ferry-1957")));
+        String message = "Catalog item ferry (Wooden Car Ferry) is no longer listed by its catalog: it was renumbered "
+                + "or removed. Use the item's current number";
+
+        // As the second, BrickLink link of a wooden toy, and as the item's own identity.
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder()
+                .catalogServiceCode("LEGO").itemNumber("330-ferry-1957").secondaryBricklinkItemNumber("ferry").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage(message);
+        assertThatThrownBy(() -> resolver.resolve(ItemInventoryRequest.builder().itemNumber("ferry").build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage(message);
+    }
+
     private static ExternalCatalogItem catalogItem(int id, int serviceId, String key) {
         return ExternalCatalogItem.builder().externalCatalogItemId(id).externalServiceId(serviceId).externalItemKey(key).build();
     }

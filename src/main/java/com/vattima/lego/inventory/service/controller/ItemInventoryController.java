@@ -2,6 +2,7 @@ package com.vattima.lego.inventory.service.controller;
 
 import com.vattima.lego.inventory.service.api.ItemInventoryService;
 import com.vattima.lego.inventory.service.api.MarketplaceListingService;
+import com.vattima.lego.inventory.service.dto.CatalogLinkReplacementRequest;
 import com.vattima.lego.inventory.service.dto.AddItemInventoryRequest;
 import com.vattima.lego.inventory.service.dto.AddItemInventoryResponse;
 import com.vattima.lego.inventory.service.dto.InventoryDetailsUpdateRequest;
@@ -122,6 +123,24 @@ public class ItemInventoryController {
             @PathVariable final Integer externalCatalogItemId
     ) {
         return ResponseEntity.ok(itemInventoryService.makeCatalogLinkPrimary(itemInventoryId, externalCatalogItemId));
+    }
+
+    /**
+     * Moves one of the item's secondary catalog links to another catalog item of the same catalog: the
+     * repair for an item its catalog renumbered. The body names the new catalog item. The item's open
+     * listings that named the old catalog item name the new one afterwards. 404 for an unknown item or an
+     * unknown new catalog item; 409 when the item has no such link, when the link is the primary one, when
+     * the item is already linked to the new catalog item, when the new one belongs to another catalog, or
+     * when the new one is itself no longer listed.
+     */
+    @PutMapping("/{itemInventoryId}/catalog-links/{externalCatalogItemId}/replacement")
+    public ResponseEntity<ItemInventory> replaceCatalogLink(
+            @PathVariable final Integer itemInventoryId,
+            @PathVariable final Integer externalCatalogItemId,
+            @Valid @RequestBody CatalogLinkReplacementRequest request
+    ) {
+        return ResponseEntity.ok(itemInventoryService.replaceCatalogLink(
+                itemInventoryId, externalCatalogItemId, request.getExternalCatalogItemId()));
     }
 
     @PatchMapping("/{itemInventoryId}/sale-intent")

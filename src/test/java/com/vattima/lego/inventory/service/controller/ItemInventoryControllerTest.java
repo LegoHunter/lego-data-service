@@ -1,5 +1,6 @@
 package com.vattima.lego.inventory.service.controller;
 
+import com.vattima.lego.inventory.service.dto.CatalogLinkReplacementRequest;
 import java.util.List;
 import io.legohunter.data.dto.ItemInventorySeedSource;
 import com.vattima.lego.inventory.service.api.ItemInventoryService;
@@ -219,6 +220,18 @@ class ItemInventoryControllerTest {
         when(itemInventoryService.makeCatalogLinkPrimary(202, 9)).thenReturn(inventory);
 
         ResponseEntity<ItemInventory> response = controller().makeCatalogLinkPrimary(202, 9);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody()).isSameAs(inventory);
+    }
+
+    @Test
+    void replaceCatalogLinkDelegatesToService() {
+        ItemInventory inventory = new ItemInventory();
+        when(itemInventoryService.replaceCatalogLink(981, 1771, 142344)).thenReturn(inventory);
+
+        ResponseEntity<ItemInventory> response = controller().replaceCatalogLink(981, 1771,
+                CatalogLinkReplacementRequest.builder().externalCatalogItemId(142344).build());
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getBody()).isSameAs(inventory);

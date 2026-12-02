@@ -204,6 +204,7 @@ PATCH /api/v1/inventory/{itemInventoryId}/details
 PATCH /api/v1/inventory/{itemInventoryId}/state
 PATCH /api/v1/inventory/{itemInventoryId}/sale-intent
 PUT   /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary
+PUT   /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/replacement
 GET   /api/v1/inventory/{itemInventoryId}/marketplace-listings
 GET   /api/v1/inventory/{itemInventoryId}/marketplace-readiness?marketplaceCode=BRICKLINK
 ```
@@ -217,6 +218,15 @@ change that would leave an item with none.
   `catalogServiceCode` the number is matched in every catalog. Results carry all of an item's links.
 - Change which link is primary: `PUT .../catalog-links/{externalCatalogItemId}/primary`. The link must
   already exist; the old primary link becomes secondary. A refusal is a 409 with code `CATALOG_LINK_RULE`.
+- Move a secondary link to another catalog item of the same catalog:
+  `PUT .../catalog-links/{externalCatalogItemId}/replacement` with body `{"externalCatalogItemId": <new>}`. This
+  is the repair when BrickLink renumbered an item. The item's open listings that named the old catalog item name
+  the new one afterwards; ended and removed listings keep the old one, and a draft keeps its title. Refused with
+  409 `CATALOG_LINK_RULE` when the item has no such link, the link is the primary one, the item is already linked
+  to the new catalog item, the new one belongs to another catalog, or the new one is itself no longer listed.
+- A catalog item carries `noLongerListed`. `true` means its catalog renumbered or removed it: the newest catalog
+  load of its item type did not carry it (see the BrickLink catalog reload in the lego-data-ingress runbook). It
+  stays for the links that already point at it. Intake refuses it for a new link (400).
 
 For the listing workflow, verify:
 
@@ -387,6 +397,7 @@ A change to a draft (`PATCH`) answers the same way with the message
 | `INVENTORY_INACTIVE`, `INVENTORY_NOT_SELLABLE`, `INVENTORY_NOT_AVAILABLE` | The item's state does not allow a draft. |
 | `OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS` | The item already has an open listing for the marketplace. |
 | `BRICKLINK_DESCRIPTION_TOO_LONG` | The lot Description would exceed BrickLink's limit. |
+| `BRICKLINK_ITEM_NO_LONGER_LISTED` | BrickLink renumbered or removed the draft's catalog item. |
 | `MISSING_BRICKLINK_COLOR_ID`, `INVALID_BRICKLINK_COLOR_ID` | The color does not fit the item type. |
 
 Readiness and the sync preview are questions, so they answer 200 and carry their
@@ -447,6 +458,7 @@ Common blockers:
 | `INVENTORY_NOT_AVAILABLE` | Correct the physical inventory state to `AVAILABLE`. |
 | `EXCLUDED_FROM_BRICKLINK` | Nothing to fix: the item has no BrickLink catalog entry and is not sold on BrickLink. If BrickLink does list it, add the BrickLink item as a secondary link. |
 | `AMBIGUOUS_BRICKLINK_CATALOG_LINK` | The item has several BrickLink links and none is primary; name one with `externalCatalogItemId`. |
+| `BRICKLINK_ITEM_NO_LONGER_LISTED` | BrickLink renumbered or removed the item the link points at, and would refuse a new lot. Find the current BrickLink item and move the link to it with `PUT .../catalog-links/{externalCatalogItemId}/replacement`. For a lot already on BrickLink this is a warning, not a blocker. |
 | `MISSING_MARKETPLACE_LISTING_DRAFT` | Create the local draft. |
 | `INITIAL_PRICE_PENDING` | Non-fixed local `DRAFT` has no price; wait for Pricing Plane apply. |
 | `MISSING_FIXED_UNIT_PRICE` | A null price is not valid for the current fixed/non-draft state. |

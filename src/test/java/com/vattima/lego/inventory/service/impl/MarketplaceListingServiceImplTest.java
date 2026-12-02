@@ -1255,6 +1255,30 @@ class MarketplaceListingServiceImplTest {
         assertThat(MarketplaceListingServiceImpl.draftTitle(null, ItemInventoryExternalCatalogItem.builder().build())).isNull();
     }
 
+    @Test
+    void createDraftIsRefusedForAnItemBricklinkNoLongerLists() {
+        ItemInventoryExternalCatalogItem ferry = primaryBricklinkCatalogLink();
+        ferry.getExternalCatalogItem().setExternalItemKey("ferry");
+        ferry.getExternalCatalogItem().setItemName("Wooden Car Ferry");
+        ferry.getExternalCatalogItem().setItemTypeCode("G");
+        ferry.getExternalCatalogItem().setNoLongerListed(true);
+        when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
+        when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory("SELLABLE", "AVAILABLE", true)));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of(ferry));
+
+        assertThatThrownBy(() -> service.createDraft(MarketplaceListingDraftCreateRequest.builder()
+                .itemInventoryId(202)
+                .marketplaceCode("BRICKLINK")
+                .unitPrice(new BigDecimal("365.50"))
+                .currencyCode("USD")
+                .build()))
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e,
+                        "BRICKLINK_ITEM_NO_LONGER_LISTED",
+                        "BrickLink no longer lists item ferry (Wooden Car Ferry): it was renumbered or removed. "
+                                + "Replace the item's catalog link with the current BrickLink item."));
+        verify(marketplaceListingDao, never()).insert(any());
+    }
+
     /** The refusal names exactly one blocker, with this code and message. */
     private static void assertOnlyBlocker(MarketplaceListingBlockedException e, String code, String message) {
         assertThat(e.getBlockers()).hasSize(1);

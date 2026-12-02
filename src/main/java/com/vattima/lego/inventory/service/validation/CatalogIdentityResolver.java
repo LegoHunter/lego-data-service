@@ -59,7 +59,23 @@ public class CatalogIdentityResolver {
         ExternalCatalogItem primary = item.getExternalCatalogItemId() != null
                 ? resolveById(item)
                 : resolveByKey(item);
-        return new CatalogIdentity(primary, resolveSecondaryBricklink(item, primary));
+        ExternalCatalogItem secondaryBricklink = resolveSecondaryBricklink(item, primary);
+        requireStillListed(primary);
+        if (secondaryBricklink != null) {
+            requireStillListed(secondaryBricklink);
+        }
+        return new CatalogIdentity(primary, secondaryBricklink);
+    }
+
+    /**
+     * A catalog item its service no longer lists (renumbered or removed) stays in the catalog for the links
+     * that already point at it, and is refused for a new one.
+     */
+    private static void requireStillListed(ExternalCatalogItem entry) {
+        if (Boolean.TRUE.equals(entry.getNoLongerListed())) {
+            throw new ValidationException(("Catalog item %s (%s) is no longer listed by its catalog: it was renumbered "
+                    + "or removed. Use the item's current number").formatted(entry.getExternalItemKey(), entry.getItemName()));
+        }
     }
 
     /** The service a catalog code names. A blank code is BrickLink; an unknown one is refused. */
