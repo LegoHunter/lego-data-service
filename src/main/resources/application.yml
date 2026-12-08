@@ -5,8 +5,17 @@ spring:
     enabled: off
   application:
     name: Lego Data Service
+  servlet:
+    multipart:
+      # A custom picture for a wooden toys catalog entry is the only upload. Keep these just above
+      # lego.wooden-toys.max-custom-picture-bytes, so that the service answers with its own message.
+      max-file-size: 21MB
+      max-request-size: 22MB
 
 lego:
+  wooden-toys:
+    # Largest custom picture accepted, in bytes (20 MB). The picture is held in memory while it is stored.
+    max-custom-picture-bytes: 20971520
   data:
     enabled: true
   # Runtime environment identity, declared once per profile (bound by the lego-data starter).

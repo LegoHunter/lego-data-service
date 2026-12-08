@@ -10,6 +10,8 @@ import com.vattima.lego.inventory.service.dto.MarketplaceListingSyncRequestCance
 import com.vattima.lego.inventory.service.dto.MarketplaceListingSyncRequestCreateRequest;
 import com.vattima.lego.inventory.service.dto.MarketplaceListingSyncRequestPreviewResponse;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
+import com.vattima.lego.inventory.service.dto.MarketplaceListingReadinessIssue;
+import com.vattima.lego.inventory.service.exception.MarketplaceListingBlockedException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.validation.MarketplaceListingDraftBusinessValidator;
 import io.legohunter.data.dao.BricklinkLotTextSource;
@@ -165,20 +167,18 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("12.00"))
                 .currencyCode("USD")
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item already has an open marketplace listing for BRICKLINK");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS",
+                "Inventory item already has an open marketplace listing for BRICKLINK"));
     }
 
     @Test
     void createDraftRejectsNonzeroSetColor() {
         ItemInventory inventory = inventory("SELLABLE", "AVAILABLE", true);
-        MarketplaceListing persistedListing = listing(101, inventory.getItemInventoryId(), new BigDecimal("125.00"), "DRAFT");
         when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory));
         when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202))
                 .thenReturn(Set.of(primaryBricklinkCatalogLink()));
         when(marketplaceListingDao.findByItemInventoryId(202)).thenReturn(Set.of());
-        when(marketplaceListingDao.insert(any(MarketplaceListing.class))).thenReturn(persistedListing);
 
         assertThatThrownBy(() -> service.createDraft(MarketplaceListingDraftCreateRequest.builder()
                 .itemInventoryId(202)
@@ -186,8 +186,10 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("125.00"))
                 .bricklink(BricklinkListingDraftRequest.builder().colorId(1).build())
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("BrickLink SET inventory must use colorId 0 (Not Applicable)");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "INVALID_BRICKLINK_COLOR_ID",
+                "BrickLink SET inventory must use colorId 0 (Not Applicable)"));
+        // The color is checked before anything is written, so no listing row is left behind.
+        verify(marketplaceListingDao, never()).insert(any());
     }
 
     @Test
@@ -307,8 +309,66 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("12.00"))
                 .currencyCode("USD")
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item must have a BrickLink catalog link for the requested draft");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "EXCLUDED_FROM_BRICKLINK",
+                "This item has no BrickLink catalog entry, so it is not sold on BrickLink; no draft is created"));
+        verify(marketplaceListingDao, never()).insert(any(MarketplaceListing.class));
+        verify(bricklinkMarketplaceListingDao, never()).insert(any(BricklinkMarketplaceListing.class));
+    }
+
+    @Test
+    void createDraftOfAWoodenToyUsesItsSecondaryBricklinkLink() {
+        ItemInventory inventory = inventory("SELLABLE", "AVAILABLE", true);
+        MarketplaceListing persistedListing = listing(101, inventory.getItemInventoryId(), new BigDecimal("125.00"), "DRAFT");
+        BricklinkMarketplaceListing persistedBricklink = BricklinkMarketplaceListing.builder()
+                .marketplaceListingId(101)
+                .isStockRoom(true)
+                .stockRoomId("C")
+                .environmentCode("sandbox")
+                .colorId(0)
+                .build();
+        stubCreateInputs(inventory, Set.of(), persistedListing, persistedBricklink);
+        ItemInventoryExternalCatalogItem woodenEntry = ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202)
+                .externalCatalogItemId(7001)
+                .primary(true)
+                .externalCatalogItem(ExternalCatalogItem.builder()
+                        .externalCatalogItemId(7001)
+                        .externalServiceId(1)
+                        .externalItemKey("330-ferry-1957")
+                        .itemName("Ferry")
+                        .itemTypeCode("W")
+                        .build())
+                .build();
+        ItemInventoryExternalCatalogItem toyEarly = ItemInventoryExternalCatalogItem.builder()
+                .itemInventoryId(202)
+                .externalCatalogItemId(303)
+                .primary(false)
+                .externalCatalogItem(ExternalCatalogItem.builder()
+                        .externalCatalogItemId(303)
+                        .externalServiceId(2)
+                        .externalItemKey("330")
+                        .itemName("Wooden Ferry")
+                        .itemTypeCode("G")
+                        .build())
+                .build();
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of(woodenEntry, toyEarly));
+
+        MarketplaceListingDraftResponse response = service.createDraft(MarketplaceListingDraftCreateRequest.builder()
+                .itemInventoryId(202)
+                .marketplaceCode("BRICKLINK")
+                .unitPrice(new BigDecimal("125.00"))
+                .currencyCode("USD")
+                .fixedPrice(true)
+                .build());
+
+        ArgumentCaptor<MarketplaceListing> listingCaptor = ArgumentCaptor.forClass(MarketplaceListing.class);
+        verify(marketplaceListingDao).insert(listingCaptor.capture());
+        assertThat(listingCaptor.getValue().getExternalCatalogItemId()).isEqualTo(303);
+        assertThat(listingCaptor.getValue().getTitle()).isEqualTo("Wooden Ferry");
+        ArgumentCaptor<BricklinkMarketplaceListing> bricklinkCaptor = ArgumentCaptor.forClass(BricklinkMarketplaceListing.class);
+        verify(bricklinkMarketplaceListingDao).insert(bricklinkCaptor.capture());
+        assertThat(bricklinkCaptor.getValue().getColorId()).isZero();
+        assertThat(response.getReadiness().isReadyForMarketplaceSync()).isTrue();
     }
 
     @Test
@@ -326,6 +386,38 @@ class MarketplaceListingServiceImplTest {
     }
 
     @Test
+    void createDraftReportsEveryFailingCheckAtOnce() {
+        ItemInventory inventory = inventory("KEEP", "SOLD", false);
+        when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
+        when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of(primaryBricklinkCatalogLink()));
+
+        assertThatThrownBy(() -> service.createDraft(MarketplaceListingDraftCreateRequest.builder()
+                .itemInventoryId(202)
+                .marketplaceCode("BRICKLINK")
+                .unitPrice(new BigDecimal("12.00"))
+                .currencyCode("USD")
+                .bricklink(BricklinkListingDraftRequest.builder().colorId(5).build())
+                .build()))
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> {
+                    assertThat(e).hasMessage("Marketplace listing draft was not created");
+                    assertThat(e.getBlockers()).extracting(MarketplaceListingReadinessIssue::getCode)
+                            .containsExactly(
+                                    "INVENTORY_INACTIVE",
+                                    "INVENTORY_NOT_SELLABLE",
+                                    "INVENTORY_NOT_AVAILABLE",
+                                    "INVALID_BRICKLINK_COLOR_ID"
+                            );
+                    assertThat(e.getBlockers()).allSatisfy(blocker -> {
+                        assertThat(blocker.getSeverity()).isEqualTo("BLOCKER");
+                        assertThat(blocker.getMessage()).isNotBlank();
+                    });
+                });
+        verify(marketplaceListingDao, never()).insert(any());
+        verify(bricklinkMarketplaceListingDao, never()).insert(any());
+    }
+
+    @Test
     void createDraftRejectsInactiveInventory() {
         ItemInventory inventory = inventory("SELLABLE", "AVAILABLE", false);
         when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
@@ -338,8 +430,8 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("12.00"))
                 .currencyCode("USD")
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item must be active before creating a marketplace listing draft");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "INVENTORY_INACTIVE",
+                "Inventory item must be active before creating a marketplace listing draft"));
     }
 
     @Test
@@ -355,8 +447,8 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("12.00"))
                 .currencyCode("USD")
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item must have saleIntentCode SELLABLE before creating a marketplace listing draft");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "INVENTORY_NOT_SELLABLE",
+                "Inventory item must have saleIntentCode SELLABLE before creating a marketplace listing draft"));
 
         verify(itemInventoryDao, never()).updateSaleIntent(any(), any(), any(), any());
     }
@@ -374,8 +466,8 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("12.00"))
                 .currencyCode("USD")
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item must have inventoryStateCode AVAILABLE before creating a marketplace listing draft");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "INVENTORY_NOT_AVAILABLE",
+                "Inventory item must have inventoryStateCode AVAILABLE before creating a marketplace listing draft"));
     }
 
     @Test
@@ -390,8 +482,7 @@ class MarketplaceListingServiceImplTest {
 
         assertThat(response.isReadyForMarketplaceSync()).isFalse();
         assertThat(response.getBlockers()).extracting("code")
-                .contains("INVENTORY_INACTIVE", "INVENTORY_NOT_SELLABLE", "INVENTORY_NOT_AVAILABLE",
-                        "MISSING_PRIMARY_BRICKLINK_CATALOG_LINK", "MISSING_MARKETPLACE_LISTING_DRAFT");
+                .containsExactly("EXCLUDED_FROM_BRICKLINK");
         assertThat(response.getWarnings()).isEmpty();
     }
 
@@ -697,12 +788,26 @@ class MarketplaceListingServiceImplTest {
         when(marketplaceListingDao.findByMarketplaceListingId(101)).thenReturn(Optional.of(existing));
         when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory));
         when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of());
+        when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
 
+        // The item has no catalog links at all: the requested link is missing, and so is the draft's own.
         assertThatThrownBy(() -> service.updateDraft(101, MarketplaceListingDraftUpdateRequest.builder()
                 .externalCatalogItemId(999)
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Inventory item must have the requested BrickLink catalog link");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> {
+                    assertThat(e).hasMessage("Marketplace listing draft was not updated");
+                    assertThat(e.getBlockers())
+                            .extracting(MarketplaceListingReadinessIssue::getCode, MarketplaceListingReadinessIssue::getMessage)
+                            .containsExactly(
+                                    org.assertj.core.groups.Tuple.tuple(
+                                            "BRICKLINK_CATALOG_LINK_NOT_FOUND",
+                                            "Inventory item must have the requested BrickLink catalog link"),
+                                    org.assertj.core.groups.Tuple.tuple(
+                                            "BRICKLINK_CATALOG_LINK_NOT_FOUND",
+                                            "Marketplace listing must have its selected BrickLink catalog link")
+                            );
+                });
+        verify(marketplaceListingDao, never()).update(any());
     }
 
     @Test
@@ -760,8 +865,8 @@ class MarketplaceListingServiceImplTest {
         )).thenReturn(Set.of());
 
         assertThatThrownBy(() -> service.createListingCreateSyncRequest(101, null))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageContaining("BRICKLINK_DESCRIPTION_TOO_LONG");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertThat(e.getBlockers())
+                        .extracting(MarketplaceListingReadinessIssue::getCode).contains("BRICKLINK_DESCRIPTION_TOO_LONG"));
         verify(marketplaceListingSyncRequestDao, never()).insert(any());
     }
 
@@ -808,8 +913,8 @@ class MarketplaceListingServiceImplTest {
         )).thenReturn(Set.of(syncRequest(900L, 101, "LISTING_CREATE", "PENDING")));
 
         assertThatThrownBy(() -> service.createListingCreateSyncRequest(101, MarketplaceListingSyncRequestCreateRequest.builder().build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageContaining("ACTIVE_SYNC_REQUEST_ALREADY_EXISTS");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertThat(e.getBlockers())
+                        .extracting(MarketplaceListingReadinessIssue::getCode).contains("ACTIVE_SYNC_REQUEST_ALREADY_EXISTS"));
         verify(marketplaceListingSyncRequestDao, never()).insert(any());
     }
 
@@ -824,8 +929,8 @@ class MarketplaceListingServiceImplTest {
         )).thenReturn(Set.of());
 
         assertThatThrownBy(() -> service.createListingCreateSyncRequest(101, MarketplaceListingSyncRequestCreateRequest.builder().build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageContaining("BRICKLINK_REMOTE_INVENTORY_ALREADY_EXISTS");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertThat(e.getBlockers())
+                        .extracting(MarketplaceListingReadinessIssue::getCode).contains("BRICKLINK_REMOTE_INVENTORY_ALREADY_EXISTS"));
         verify(marketplaceListingSyncRequestDao, never()).insert(any());
     }
 
@@ -894,8 +999,8 @@ class MarketplaceListingServiceImplTest {
                 .unitPrice(new BigDecimal("12.00"))
                 .currencyCode("USD")
                 .build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessage("Only BRICKLINK marketplace listing drafts are supported in Phase 4");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "UNSUPPORTED_MARKETPLACE",
+                "Only BRICKLINK marketplace listing drafts are supported in Phase 4"));
     }
 
     private void stubCreateInputs(
@@ -1003,9 +1108,11 @@ class MarketplaceListingServiceImplTest {
 
         assertThatThrownBy(() -> service.updateDraft(101, MarketplaceListingDraftUpdateRequest.builder()
                 .description("x".repeat(250) + " & co").build()))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageContaining("259 characters")
-                .hasMessageContaining("allows 255");
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> {
+                    assertThat(e.getBlockers()).extracting(MarketplaceListingReadinessIssue::getCode)
+                            .containsExactly("BRICKLINK_DESCRIPTION_TOO_LONG");
+                    assertThat(e.getBlockers().get(0).getMessage()).contains("259 characters").contains("allows 255");
+                });
         verify(marketplaceListingDao, never()).update(any());
         verify(marketplaceListingSyncRequestDao, never()).insert(any());
     }
@@ -1146,5 +1253,37 @@ class MarketplaceListingServiceImplTest {
 
         assertThat(MarketplaceListingServiceImpl.draftTitle(" ", link)).isNull();
         assertThat(MarketplaceListingServiceImpl.draftTitle(null, ItemInventoryExternalCatalogItem.builder().build())).isNull();
+    }
+
+    @Test
+    void createDraftIsRefusedForAnItemBricklinkNoLongerLists() {
+        ItemInventoryExternalCatalogItem ferry = primaryBricklinkCatalogLink();
+        ferry.getExternalCatalogItem().setExternalItemKey("ferry");
+        ferry.getExternalCatalogItem().setItemName("Wooden Car Ferry");
+        ferry.getExternalCatalogItem().setItemTypeCode("G");
+        ferry.getExternalCatalogItem().setNoLongerListed(true);
+        when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
+        when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory("SELLABLE", "AVAILABLE", true)));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of(ferry));
+
+        assertThatThrownBy(() -> service.createDraft(MarketplaceListingDraftCreateRequest.builder()
+                .itemInventoryId(202)
+                .marketplaceCode("BRICKLINK")
+                .unitPrice(new BigDecimal("365.50"))
+                .currencyCode("USD")
+                .build()))
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e,
+                        "BRICKLINK_ITEM_NO_LONGER_LISTED",
+                        "BrickLink no longer lists item ferry (Wooden Car Ferry): it was renumbered or removed. "
+                                + "Replace the item's catalog link with the current BrickLink item."));
+        verify(marketplaceListingDao, never()).insert(any());
+    }
+
+    /** The refusal names exactly one blocker, with this code and message. */
+    private static void assertOnlyBlocker(MarketplaceListingBlockedException e, String code, String message) {
+        assertThat(e.getBlockers()).hasSize(1);
+        assertThat(e.getBlockers().get(0).getCode()).isEqualTo(code);
+        assertThat(e.getBlockers().get(0).getSeverity()).isEqualTo("BLOCKER");
+        assertThat(e.getBlockers().get(0).getMessage()).isEqualTo(message);
     }
 }

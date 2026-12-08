@@ -7,6 +7,8 @@ import com.vattima.lego.inventory.service.dto.ItemInventoryRequest;
 import com.vattima.lego.inventory.service.exception.CompletenessNotFoundException;
 import com.vattima.lego.inventory.service.exception.ConditionCodeNotFoundException;
 import com.vattima.lego.inventory.service.exception.NewOrUsedNotFoundException;
+import com.vattima.lego.inventory.service.exception.ValidationException;
+import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -40,6 +42,8 @@ public class TransactionServiceImpl implements TransactionService {
     @Override
     public AddTransactionResponse addTransaction(@Valid AddTransactionRequest addTransactionRequest) {
         log.info("Add transaction request: {}", addTransactionRequest);
+        addTransactionRequest.getTransactionItems()
+                .forEach(transactionItemRequest -> requireBricklinkIdentity(transactionItemRequest.getItemInventory()));
 
         // Get transactionPlatformId.
         Integer transactionPlatformId = transactionPlatformDao.findTransactionPlatformByName(addTransactionRequest.getPlatformName())
@@ -77,7 +81,9 @@ public class TransactionServiceImpl implements TransactionService {
                     ItemInventoryRequest itemInventoryRequest = transactionItemRequest.getItemInventory();
 
                     // Determine if Item exists or will be inserted.
-                    ExternalCatalogItem externalCatalogItem = externalCatalogItemDao.findByExternalServiceIdAndExternalItemKey(BRICKLINK.getExternalServiceId(), itemInventoryRequest.getItemNumber()).orElseThrow(RuntimeException::new);
+                    ExternalCatalogItem externalCatalogItem = CatalogIdentityResolver.findCatalogItem(
+                            externalCatalogItemDao, BRICKLINK.getExternalServiceId(), itemInventoryRequest.getItemTypeCode(),
+                            itemInventoryRequest.getItemNumber(), "itemNumber", "itemTypeCode").orElseThrow(RuntimeException::new);
 
                     // Find Conditions
                     Integer itemConditionId = conditionDao.findByConditionCode(itemInventoryRequest.getItemConditionCode()).map(Condition::getConditionId).orElse(null);
@@ -120,6 +126,29 @@ public class TransactionServiceImpl implements TransactionService {
         return AddTransactionResponse.builder()
                 .transactionId(transactions.getTransactionId())
                 .build();
+    }
+
+    /**
+     * This older intake path records items identified by a BrickLink item only, on purpose. An item
+     * identified by another catalog, or one with a second catalog link, goes through
+     * {@code POST /api/v1/inventory}.
+     */
+    private void requireBricklinkIdentity(ItemInventoryRequest itemInventoryRequest) {
+        boolean namesAnotherCatalog = itemInventoryRequest.getExternalCatalogItemId() != null
+                || CatalogIdentityResolver.catalogOf(itemInventoryRequest.getCatalogServiceCode()) != BRICKLINK
+                || !isBlank(itemInventoryRequest.getSecondaryBricklinkItemNumber())
+                || !isBlank(itemInventoryRequest.getSecondaryBricklinkItemTypeCode());
+        if (namesAnotherCatalog) {
+            throw new ValidationException("This intake path records BrickLink items only; "
+                    + "use POST /api/v1/inventory for an item identified by another catalog");
+        }
+        if (isBlank(itemInventoryRequest.getItemNumber())) {
+            throw new ValidationException("itemNumber is required");
+        }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 
     private ItemInventory toItemInventory(

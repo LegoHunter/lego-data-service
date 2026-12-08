@@ -1,6 +1,9 @@
 package com.vattima.lego.inventory.service.advice;
 
 import com.vattima.lego.inventory.service.dto.ApiErrorResponse;
+import com.vattima.lego.inventory.service.dto.MarketplaceListingBlockedResponse;
+import com.vattima.lego.inventory.service.dto.MarketplaceListingReadinessIssue;
+import com.vattima.lego.inventory.service.exception.MarketplaceListingBlockedException;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import jakarta.validation.ConstraintViolation;
@@ -41,6 +44,36 @@ class ItemInventoryControllerAdviceTest {
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().getMessage()).isEqualTo("A matching party already exists");
         assertThat(response.getBody().getErrors()).containsExactly(match);
+    }
+
+    @Test
+    void aRefusedMarketplaceListingActionReturnsBadRequestWithOneEntryPerBlocker() {
+        MarketplaceListingReadinessIssue inactive = MarketplaceListingReadinessIssue.builder()
+                .code("INVENTORY_INACTIVE").severity("BLOCKER").message("Inventory item must be active").build();
+        MarketplaceListingReadinessIssue price = MarketplaceListingReadinessIssue.builder()
+                .code("INVALID_UNIT_PRICE").severity("BLOCKER").message("Price must be positive").build();
+
+        ResponseEntity<MarketplaceListingBlockedResponse> response = advice.marketplaceListingBlockedHandler(
+                new MarketplaceListingBlockedException("Marketplace listing draft was not created", List.of(inactive, price)));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getMessage()).isEqualTo("Marketplace listing draft was not created");
+        assertThat(response.getBody().getBlockers()).containsExactly(inactive, price);
+    }
+
+    @Test
+    void catalogLinkRuleReturnsConflictWithTheReason() {
+        ResponseEntity<ApiErrorResponse> response = advice.catalogLinkRuleHandler(
+                new io.legohunter.data.dao.CatalogLinkRuleException("Item 202 has no link to catalog item 9, so that link cannot be made primary"));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(409);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().getErrors()).singleElement()
+                .satisfies(error -> {
+                    assertThat(error.getCode()).isEqualTo("CATALOG_LINK_RULE");
+                    assertThat(error.getMessage()).contains("has no link to catalog item 9");
+                });
     }
 
     @Test

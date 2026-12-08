@@ -14,7 +14,7 @@ The service is the system-of-record API for the following flow:
 POST /api/v1/inventory
         |
         v
-item_inventory + primary BrickLink catalog link
+item_inventory + BrickLink catalog link (primary, or secondary for a wooden toy)
         |
         +--> correct inventory and promote sale intent to SELLABLE
         |
@@ -99,7 +99,7 @@ The important item fields are:
 
 ```json
 {
-  "itemNumber": "<BRICKLINK_ITEM_NUMBER>",
+  "itemNumber": "<CATALOG_ITEM_KEY>",
   "description": "<optional local description>",
   "boxNumber": 1,
   "newOrUsed": "N",
@@ -124,6 +124,89 @@ The important item fields are:
 }
 ```
 
+**Which catalog entry identifies the item.** An item is identified by one catalog entry, of any catalog:
+a BrickLink set, gear item or book, or an entry of LEGO's wooden toys catalog. `itemNumber` is that
+entry's key. Without a catalog named it is looked up in BrickLink (`7750-1`). To record an item against
+another catalog, name the catalog, or give the entry's id:
+
+```json
+{ "catalogServiceCode": "LEGO", "itemNumber": "330-ferry-1957", "secondaryBricklinkItemNumber": "330" }
+```
+
+```json
+{ "externalCatalogItemId": 12345 }
+```
+
+- For a wooden toy, `itemNumber` is the entry's key, not its Product Number. Find the key with
+  `GET /api/v1/items/lego-wooden-toys?productNumber=330` (or `?title=ferry`): Product Number 330 returns
+  both the Ferry and a 1943 train, each with its own key.
+- The named entry becomes the item's primary catalog link.
+- `secondaryBricklinkItemNumber` is optional and only for an item identified by another catalog. It
+  adds BrickLink's item for the same toy as a secondary link.
+- Two toys of the same kind are two items on one catalog entry: send two items with the same key.
+- An unknown entry, catalog or BrickLink item is a 400 with the reason, and nothing is stored.
+- A BrickLink number can belong to two item types: set `918-1` and gear item `918-1` are different items.
+  Such a number is a 400 that lists the types. Add `"itemTypeCode": "S"` (`S` set, `G` gear, `B` book) to
+  say which one, or `"secondaryBricklinkItemTypeCode"` for the secondary item. A number that one item type
+  uses needs neither.
+- A wooden toy is listed on BrickLink through its secondary BrickLink link: the draft, the pricing and
+  the lot are made from that BrickLink item, never from the wooden toys entry.
+- A wooden toy without a BrickLink link is not sold on BrickLink. Readiness reports
+  `EXCLUDED_FROM_BRICKLINK` and nothing else, and a draft for it is refused, so nothing is priced or
+  queued. This is not a fault to repair.
+
+`POST /api/v1/transactions`, the older intake path, records BrickLink items only.
+
+### A wooden toy LEGO's catalog does not list
+
+Add a custom entry first, then take the item in against it.
+
+1. Check that the catalog really has no entry: `GET /api/v1/items/lego-wooden-toys?productNumber=27` and
+   `?title=locomotive`.
+2. Add the entry. Choose a key in the style of LEGO's: number, toy and year in lower-case words joined by
+   hyphens.
+
+   ```bash
+   curl -X POST "$SERVICE/api/v1/items/lego-wooden-toys" -H "Content-Type: application/json" -d '{
+     "externalItemKey": "27-locomotive-1936",
+     "productNumber": "27",
+     "englishTitle": "Locomotive",
+     "originalTitle": "Lokomotiv",
+     "launchYearText": "1936"
+   }'
+   ```
+
+   The answer carries the entry's `externalCatalogItemId`.
+3. Take the item in with `"catalogServiceCode": "LEGO", "itemNumber": "27-locomotive-1936"`, or with the
+   id, as for any other wooden toy.
+
+- Correct a custom entry with `PUT /api/v1/items/lego-wooden-toys/{externalCatalogItemId}` and the same
+  body. The request replaces every field, so send the ones that stay as well.
+- A custom entry is never changed by a capture load. If LEGO later publishes the same toy, the two entries
+  exist side by side; the load report lists LEGO's new entry, and moving the item to it is your decision.
+- A key that another entry uses is a 409. One of LEGO's entries cannot be edited (409).
+
+### Adding a picture from another source to an entry
+
+Any entry can carry extra pictures, LEGO's entries included.
+
+```bash
+curl -X POST "$SERVICE/api/v1/items/lego-wooden-toys/12345/images" \
+  -F "file=@ferry-box.jpg" \
+  -F "sourceNote=Posted by a collector in a community group, 2026" \
+  -F "sourceUrl=https://example.org/post/1"
+```
+
+- `sourceNote` is required: record who made or posted the picture, and where. `sourceUrl` is optional.
+- The picture is stored byte for byte with `imageSource` `CUSTOM`, after the pictures the entry has.
+  A capture load never moves or removes it.
+- The same picture is not stored twice for one entry (409). A file over 20 MB is refused.
+- List an entry's pictures with `GET .../{externalCatalogItemId}/images`; fetch one with
+  `GET .../images/{imageId} --output picture.jpg`.
+- Remove a picture you added with `DELETE .../images/{imageId}`. One of LEGO's pictures cannot be
+  removed (409).
+- Pictures belong to LEGO or to whoever made them. They stay inside the system and are never published.
+
 The outer request also needs a transaction date, parties, a supported platform, at
 least one item, item/transaction costs, and payments. `platformName` and
 `transactionPlatformName` are accepted aliases; if both are supplied they must match.
@@ -136,14 +219,19 @@ Intake invariants are deliberately strict:
   to `KEEP`.
 - Every item has exactly one `PRICE` cost. Transaction-level costs must not use
   `PRICE`.
-- A transaction uses one currency, or two: USD and the other party's. Every payment
-  carries `exchangeRate`: `1` with one currency, otherwise the units of the other
-  currency per 1 USD (for example `1.3606` for "1 USD = 1.3606 CAD"), the same on every
-  payment. Payments must balance the transaction and item costs; with two currencies
-  both sides are converted to USD first, within one cent per converted line
-  (HOMELAB-130).
-- The BrickLink item number must resolve to a catalog item. Intake creates the primary
-  `item_inventory_external_catalog_item` link.
+- A transaction uses one currency, or two: USD and the other party's (HOMELAB-130).
+- A payment gives `amount` (what was paid, in `currencyCode`) and, when it converts,
+  `sellerAmount` (what that settled, in `sellerCurrencyCode`) or `exchangeRate` (units
+  of the other currency per 1 USD, for example `1.3606` for "1 USD = 1.3606 CAD"). The
+  service computes the one left out and stores both. A payment made and received in
+  USD needs neither: rate `1` is stored. Each payment has its own rate (HOMELAB-185).
+- Payments must balance the transaction and item costs. With two currencies both sides
+  are compared in USD, with costs in the other currency converted at the effective
+  rate of the payments (what they settled in the other currency divided by what that
+  cost in USD), within one cent per converted line.
+- The item's catalog entry must exist, in the catalog the request names (BrickLink when it names
+  none). Intake creates the primary `item_inventory_external_catalog_item` link to it, and a secondary
+  link when the request also names BrickLink's item for a toy identified by another catalog.
 
 The normal persisted initial state is:
 
@@ -168,9 +256,30 @@ GET   /api/v1/inventory/uuid/{uuid}
 PATCH /api/v1/inventory/{itemInventoryId}/details
 PATCH /api/v1/inventory/{itemInventoryId}/state
 PATCH /api/v1/inventory/{itemInventoryId}/sale-intent
+PUT   /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary
+PUT   /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/replacement
 GET   /api/v1/inventory/{itemInventoryId}/marketplace-listings
 GET   /api/v1/inventory/{itemInventoryId}/marketplace-readiness?marketplaceCode=BRICKLINK
 ```
+
+**Catalog links.** An item has exactly one primary catalog link, which is its identity, and may have
+secondary ones (a wooden toy identified by its wooden toys catalog entry can carry BrickLink's item for
+the same toy as a secondary link). The database refuses a second primary link, and the service refuses a
+change that would leave an item with none.
+
+- Search by number in one catalog: `{"itemNumber": "330", "catalogServiceCode": "LEGO"}`. Without
+  `catalogServiceCode` the number is matched in every catalog. Results carry all of an item's links.
+- Change which link is primary: `PUT .../catalog-links/{externalCatalogItemId}/primary`. The link must
+  already exist; the old primary link becomes secondary. A refusal is a 409 with code `CATALOG_LINK_RULE`.
+- Move a secondary link to another catalog item of the same catalog:
+  `PUT .../catalog-links/{externalCatalogItemId}/replacement` with body `{"externalCatalogItemId": <new>}`. This
+  is the repair when BrickLink renumbered an item. The item's open listings that named the old catalog item name
+  the new one afterwards; ended and removed listings keep the old one, and a draft keeps its title. Refused with
+  409 `CATALOG_LINK_RULE` when the item has no such link, the link is the primary one, the item is already linked
+  to the new catalog item, the new one belongs to another catalog, or the new one is itself no longer listed.
+- A catalog item carries `noLongerListed`. `true` means its catalog renumbered or removed it: the newest catalog
+  load of its item type did not carry it (see the BrickLink catalog reload in the lego-data-ingress runbook). It
+  stays for the links that already point at it. Intake refuses it for a new link (400).
 
 For the listing workflow, verify:
 
@@ -180,7 +289,7 @@ inventoryStateCode = AVAILABLE
 saleIntentCode = SELLABLE
 newOrUsed = N or U
 completeness = C or I
-primary BrickLink catalog link exists
+a BrickLink catalog link exists (primary, or secondary for a wooden toy)
 ```
 
 Promote sale intent explicitly when possible:
@@ -204,27 +313,35 @@ description, condition, cost, physical state, or sale intent does not call Brick
 
 ## 5. Catalog-link verification
 
-The draft API accepts a linked `externalCatalogItemId`, not an arbitrary BrickLink
-catalog-table primary key. To inspect the mapping for one or more inventory rows:
+The draft API accepts a linked `externalCatalogItemId`, not an arbitrary catalog-table
+primary key. To inspect the mapping for one or more inventory rows:
 
 ```sql
+-- catalog_item_key is a BrickLink item number for a BrickLink entry (service BRICKLINK) and the entry
+-- key for a wooden toys entry (service LEGO, item type W). catalog_unique_key is BrickLink's internal
+-- id, or LEGO's id of the entry.
 select iieci.item_inventory_id,
        iieci.external_catalog_item_id,
        iieci.is_primary,
-       eci.external_item_key as bricklink_item_number,
+       es.service_code as catalog,
+       eci.external_item_key as catalog_item_key,
        eci.item_type_code,
-       eci.external_unique_key as bricklink_internal_id
+       eci.external_unique_key as catalog_unique_key
 from item_inventory_external_catalog_item iieci
 join external_catalog_item eci
   on eci.external_catalog_item_id = iieci.external_catalog_item_id
+join external_service es
+  on es.external_service_id = eci.external_service_id
 where iieci.item_inventory_id in (<item_inventory_id> )
-  and eci.external_service_id = 2
+  -- add "and es.service_code = 'BRICKLINK'" to see only the links a BrickLink draft can use
 order by iieci.item_inventory_id, iieci.is_primary desc;
 ```
 
 The service requires a BrickLink link for the requested draft. An explicit
 `externalCatalogItemId` must belong to the inventory row and must be a BrickLink row;
-when it is omitted, the service uses the primary BrickLink link.
+when it is omitted, the service uses the primary BrickLink link, or else the item's only BrickLink
+link (the secondary link of a wooden toy). An item with several BrickLink links and no primary one
+needs the link named.
 
 `external_unique_key` is BrickLink's internal `idItem`, not the user-facing item
 number. A null internal key does not automatically mean that the item is unmappable:
@@ -269,7 +386,7 @@ Content-Type: application/json
 }
 ```
 
-Use the real item and linked catalog IDs for the request. For BrickLink sets,
+Use the real item and linked catalog IDs for the request. For BrickLink sets, gear and books,
 `colorId=0` means that color does not apply; color-specific catalog items use the
 appropriate positive color ID. The shared BrickLink color policy and the active
 catalog item type are authoritative.
@@ -303,21 +420,48 @@ If the operator already knows the price, send a positive value. `0` is invalid.
 
 The create request requires `itemInventoryId`, `marketplaceCode`, and `currencyCode`.
 `unitPrice` accepts null only because the request is being used for non-fixed Pricing
-Plane onboarding. A request with a missing catalog link returns a business validation
-error such as:
+Plane onboarding.
+
+A draft that cannot be created or changed is refused with a 400 and nothing is written.
+The body names every failing check at once, one `blockers` entry per check, in the same
+shape readiness and the sync preview use:
 
 ```json
 {
-  "message": "Business rule validation failed",
-  "errors": [
+  "message": "Marketplace listing draft was not created",
+  "blockers": [
     {
-      "field": null,
-      "message": "Inventory item must have a BrickLink catalog link for the requested draft",
-      "code": "BUSINESS_RULE"
+      "code": "INVENTORY_NOT_SELLABLE",
+      "severity": "BLOCKER",
+      "message": "Inventory item must have saleIntentCode SELLABLE before creating a marketplace listing draft"
+    },
+    {
+      "code": "INVALID_BRICKLINK_COLOR_ID",
+      "severity": "BLOCKER",
+      "message": "BrickLink SET inventory must use colorId 0 (Not Applicable)"
     }
   ]
 }
 ```
+
+A change to a draft (`PATCH`) answers the same way with the message
+`Marketplace listing draft was not updated`.
+
+| Code in a refused draft | Meaning |
+|---|---|
+| `UNSUPPORTED_MARKETPLACE` | Only `BRICKLINK` drafts are supported. |
+| `EXCLUDED_FROM_BRICKLINK` | The item has no BrickLink catalog entry. Reported alone. |
+| `AMBIGUOUS_BRICKLINK_CATALOG_LINK` | Several BrickLink links, none primary, and the request names none. |
+| `BRICKLINK_CATALOG_LINK_NOT_FOUND` | The link the request names, or the draft's own link, is not a BrickLink link of the item. |
+| `INVENTORY_INACTIVE`, `INVENTORY_NOT_SELLABLE`, `INVENTORY_NOT_AVAILABLE` | The item's state does not allow a draft. |
+| `OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS` | The item already has an open listing for the marketplace. |
+| `BRICKLINK_DESCRIPTION_TOO_LONG` | The lot Description would exceed BrickLink's limit. |
+| `BRICKLINK_ITEM_NO_LONGER_LISTED` | BrickLink renumbered or removed the draft's catalog item. |
+| `MISSING_BRICKLINK_COLOR_ID`, `INVALID_BRICKLINK_COLOR_ID` | The color does not fit the item type. |
+
+Readiness and the sync preview are questions, so they answer 200 and carry their
+`blockers` in the body. A draft that was written also answers 200, with the blockers
+that still stand before a lot can be created under `readiness`.
 
 ## 7. Draft read, update, and removal
 
@@ -338,8 +482,9 @@ validates it during remote synchronization. `privateNotes` remain local operator
 and are not sent to BrickLink.
 
 Before the first remote create, PATCH changes are included in the `LISTING_CREATE`
-payload. A draft's title defaults to the BrickLink catalog item name when the create
-request gives none.
+payload. A draft's title defaults to the name of the BrickLink catalog item the draft is
+made from when the create request gives none. For a wooden toy that is its secondary
+BrickLink link.
 
 After the listing has a BrickLink inventory ID, a PATCH that changes what its lot should
 show as **Description** (the listing `description`, or else its `title`) queues a
@@ -371,7 +516,9 @@ Common blockers:
 | `INVENTORY_INACTIVE` | Set the item active after correcting its state. |
 | `INVENTORY_NOT_SELLABLE` | Promote sale intent to `SELLABLE`. |
 | `INVENTORY_NOT_AVAILABLE` | Correct the physical inventory state to `AVAILABLE`. |
-| `MISSING_PRIMARY_BRICKLINK_CATALOG_LINK` | Repair the item-to-catalog mapping. |
+| `EXCLUDED_FROM_BRICKLINK` | Nothing to fix: the item has no BrickLink catalog entry and is not sold on BrickLink. If BrickLink does list it, add the BrickLink item as a secondary link. |
+| `AMBIGUOUS_BRICKLINK_CATALOG_LINK` | The item has several BrickLink links and none is primary; name one with `externalCatalogItemId`. |
+| `BRICKLINK_ITEM_NO_LONGER_LISTED` | BrickLink renumbered or removed the item the link points at, and would refuse a new lot. Find the current BrickLink item and move the link to it with `PUT .../catalog-links/{externalCatalogItemId}/replacement`. For a lot already on BrickLink this is a warning, not a blocker. |
 | `MISSING_MARKETPLACE_LISTING_DRAFT` | Create the local draft. |
 | `INITIAL_PRICE_PENDING` | Non-fixed local `DRAFT` has no price; wait for Pricing Plane apply. |
 | `MISSING_FIXED_UNIT_PRICE` | A null price is not valid for the current fixed/non-draft state. |
@@ -425,6 +572,10 @@ The service rejects a create request when:
 - the sync type is not `LISTING_CREATE`;
 - a BrickLink remote inventory ID is already stored; or
 - a pending/claimed create request already exists.
+
+A rejected request answers 400 with the message
+`Marketplace listing is not ready for LISTING_CREATE sync` and the same `blockers` list
+the preview shows, one entry per blocker with its code and message. No request is stored.
 
 Only `PENDING` requests can be cancelled. A blocked or failed request should be
 investigated first; fixing the underlying data does not automatically reset that old

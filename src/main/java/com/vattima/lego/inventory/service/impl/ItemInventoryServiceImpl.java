@@ -1,5 +1,10 @@
 package com.vattima.lego.inventory.service.impl;
 
+import io.legohunter.data.dto.ExternalCatalogItem;
+import io.legohunter.data.dao.CatalogLinkRuleException;
+import io.legohunter.data.dao.MarketplaceListingDao;
+import io.legohunter.data.dao.ExternalCatalogItemDao;
+import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import com.vattima.lego.inventory.service.validation.SeedSourceIntakeGuard;
 import com.vattima.lego.inventory.service.validation.TransactionCurrencyRules;
 import io.legohunter.data.dao.ItemInventorySeedSourceDao;
@@ -23,7 +28,6 @@ import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.validation.InventoryAcquisitionBusinessValidator;
 import io.legohunter.data.dao.ConditionDao;
-import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventorySaleIntentDao;
@@ -35,7 +39,6 @@ import io.legohunter.data.dao.TransactionItemDao;
 import io.legohunter.data.dao.TransactionPlatformDao;
 import io.legohunter.data.dao.TransactionsDao;
 import io.legohunter.data.dto.Condition;
-import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventorySearchCriteria;
@@ -66,7 +69,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
-import static io.legohunter.data.dto.ExternalService.Service.BRICKLINK;
 
 @Component
 @RequiredArgsConstructor
@@ -76,9 +78,10 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private static final String INVENTORY_STATE_AVAILABLE = "AVAILABLE";
     private static final String SALE_INTENT_KEEP = "KEEP";
     private static final String COST_TYPE_PRICE = "PRICE";
+    private static final String LISTING_STATUS_REMOVED = "REMOVED";
+    private static final String LISTING_STATUS_ENDED = "ENDED";
 
     private final ConditionDao conditionDao;
-    private final ExternalCatalogItemDao externalCatalogItemDao;
     private final ItemInventoryDao itemInventoryDao;
     private final ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;
     private final ItemInventorySaleIntentDao itemInventorySaleIntentDao;
@@ -92,6 +95,9 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private final InventoryAcquisitionBusinessValidator inventoryAcquisitionBusinessValidator;
     private final ItemInventorySeedSourceDao itemInventorySeedSourceDao;
     private final SeedSourceIntakeGuard seedSourceIntakeGuard;
+    private final CatalogIdentityResolver catalogIdentityResolver;
+    private final ExternalCatalogItemDao externalCatalogItemDao;
+    private final MarketplaceListingDao marketplaceListingDao;
 
     @Override
     @Transactional
@@ -99,13 +105,18 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         log.info("Adding item inventory acquisition transaction");
         inventoryAcquisitionBusinessValidator.validate(request);
         seedSourceIntakeGuard.validate(request);
+        // Every item's catalog entries are found before the first write, so a bad one leaves nothing behind.
+        List<CatalogIdentityResolver.CatalogIdentity> identities = request.getInventoryItems().stream()
+                .map(catalogIdentityResolver::resolve)
+                .toList();
 
         Transactions transaction = insertTransaction(request);
         transactionCostDao.setTransactionCosts(transaction.getTransactionId(), toTransactionCosts(request.getCosts()));
         paymentDao.setTransactionPayments(transaction.getTransactionId(), toPayments(request.getPayments()));
 
-        request.getInventoryItems()
-                .forEach(itemRequest -> insertAcquisitionItem(transaction, itemRequest));
+        for (int i = 0; i < request.getInventoryItems().size(); i++) {
+            insertAcquisitionItem(transaction, request.getInventoryItems().get(i), identities.get(i));
+        }
 
         return readBackTransactionTree(transaction.getTransactionId());
     }
@@ -344,6 +355,46 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
 
     @Override
     @Transactional
+    public ItemInventory makeCatalogLinkPrimary(Integer itemInventoryId, Integer externalCatalogItemId) {
+        requireInventory(itemInventoryId);
+        itemInventoryExternalCatalogItemDao.makePrimary(itemInventoryId, externalCatalogItemId);
+        return requireInventory(itemInventoryId);
+    }
+
+    @Override
+    @Transactional
+    public ItemInventory replaceCatalogLink(Integer itemInventoryId, Integer externalCatalogItemId,
+                                            Integer replacementExternalCatalogItemId) {
+        requireInventory(itemInventoryId);
+        ExternalCatalogItem replacement = externalCatalogItemDao.findByExternalCatalogItemId(replacementExternalCatalogItemId)
+                .orElseThrow(() -> new NotFoundException("Catalog item was not found: " + replacementExternalCatalogItemId));
+        if (Boolean.TRUE.equals(replacement.getNoLongerListed())) {
+            throw new CatalogLinkRuleException("Catalog item %d (%s) is itself no longer listed by its catalog"
+                    .formatted(replacementExternalCatalogItemId, replacement.getExternalItemKey()));
+        }
+        itemInventoryExternalCatalogItemDao.findByItemInventoryIdAndExternalCatalogItemId(itemInventoryId, externalCatalogItemId)
+                .map(ItemInventoryExternalCatalogItem::getExternalCatalogItem)
+                .filter(replaced -> !Objects.equals(replaced.getExternalServiceId(), replacement.getExternalServiceId()))
+                .ifPresent(replaced -> {
+                    throw new CatalogLinkRuleException(
+                            "Catalog item %d belongs to another catalog than the link it would replace (catalog item %d)"
+                                    .formatted(replacementExternalCatalogItemId, externalCatalogItemId));
+                });
+        // Refuses an unknown link, the primary link, and a catalog item the item is already linked to.
+        itemInventoryExternalCatalogItemDao.replaceSecondary(itemInventoryId, externalCatalogItemId, replacementExternalCatalogItemId);
+        marketplaceListingDao.findByItemInventoryId(itemInventoryId).stream()
+                .filter(listing -> Objects.equals(listing.getExternalCatalogItemId(), externalCatalogItemId))
+                .filter(listing -> !LISTING_STATUS_REMOVED.equals(listing.getListingStatusCode())
+                        && !LISTING_STATUS_ENDED.equals(listing.getListingStatusCode()))
+                .forEach(listing -> {
+                    listing.setExternalCatalogItemId(replacementExternalCatalogItemId);
+                    marketplaceListingDao.update(listing);
+                });
+        return requireInventory(itemInventoryId);
+    }
+
+    @Override
+    @Transactional
     public ItemInventory updateSaleIntent(Integer itemInventoryId, SaleIntentUpdateRequest request) {
         requireInventory(itemInventoryId);
         if (itemInventorySaleIntentDao.findBySaleIntentCode(request.getSaleIntentCode()).isEmpty()) {
@@ -368,17 +419,21 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         return transaction;
     }
 
-    private void insertAcquisitionItem(Transactions transaction, ItemInventoryRequest itemRequest) {
-        ExternalCatalogItem catalogItem = externalCatalogItemDao
-                .findByExternalServiceIdAndExternalItemKey(BRICKLINK.getExternalServiceId(), itemRequest.getItemNumber())
-                .orElseThrow(() -> new ValidationException("BrickLink catalog item was not found for itemNumber " + itemRequest.getItemNumber()));
-
+    private void insertAcquisitionItem(Transactions transaction, ItemInventoryRequest itemRequest,
+                                       CatalogIdentityResolver.CatalogIdentity identity) {
         ItemInventory inventory = itemInventoryDao.insert(toItemInventory(itemRequest));
         itemInventoryExternalCatalogItemDao.insert(ItemInventoryExternalCatalogItem.builder()
                 .itemInventoryId(inventory.getItemInventoryId())
-                .externalCatalogItemId(catalogItem.getExternalCatalogItemId())
+                .externalCatalogItemId(identity.primary().getExternalCatalogItemId())
                 .primary(true)
                 .build());
+        if (identity.secondaryBricklink() != null) {
+            itemInventoryExternalCatalogItemDao.insert(ItemInventoryExternalCatalogItem.builder()
+                    .itemInventoryId(inventory.getItemInventoryId())
+                    .externalCatalogItemId(identity.secondaryBricklink().getExternalCatalogItemId())
+                    .primary(false)
+                    .build());
+        }
         if (itemRequest.getSeedSource() != null) {
             itemInventorySeedSourceDao.insert(ItemInventorySeedSource.builder()
                     .itemInventoryId(inventory.getItemInventoryId())
@@ -463,41 +518,46 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private List<Payment> toPayments(List<PaymentRequest> payments) {
         return payments.stream()
                 .map(paymentRequest -> {
-                    validatePaymentExchangeRate(paymentRequest);
+                    TransactionCurrencyRules.PaymentLine complete = complete(paymentRequest);
                     PaymentPlatform paymentPlatform = paymentPlatformDao
                             .findPaymentPlatformByName(paymentRequest.getPaymentPlatformName())
                             .orElseThrow(() -> new ValidationException("Payment platform was not found: " + paymentRequest.getPaymentPlatformName()));
-                    return toPayment(paymentRequest, paymentPlatform);
+                    return toPayment(paymentRequest, complete, paymentPlatform);
                 })
                 .toList();
     }
 
     private Payment toPayment(PaymentRequest paymentRequest) {
-        validatePaymentExchangeRate(paymentRequest);
+        TransactionCurrencyRules.PaymentLine complete = complete(paymentRequest);
         PaymentPlatform paymentPlatform = paymentPlatformDao
                 .findPaymentPlatformByName(paymentRequest.getPaymentPlatformName())
                 .orElseThrow(() -> new ValidationException("Payment platform was not found: " + paymentRequest.getPaymentPlatformName()));
-        return toPayment(paymentRequest, paymentPlatform);
+        return toPayment(paymentRequest, complete, paymentPlatform);
     }
 
-    private Payment toPayment(PaymentRequest paymentRequest, PaymentPlatform paymentPlatform) {
+    /**
+     * A payment is stored with both its rate and the amount it settled. The request may leave one of them
+     * out; {@link TransactionCurrencyRules#complete} computes it, or refuses a payment that contradicts itself.
+     */
+    private TransactionCurrencyRules.PaymentLine complete(PaymentRequest paymentRequest) {
+        return TransactionCurrencyRules.complete(
+                new TransactionCurrencyRules.PaymentLine(paymentRequest.getCurrencyCode(),
+                        paymentRequest.getSellerCurrencyCode(), paymentRequest.getExchangeRate(),
+                        paymentRequest.getAmount(), paymentRequest.getSellerAmount()));
+    }
+
+    private Payment toPayment(PaymentRequest paymentRequest, TransactionCurrencyRules.PaymentLine complete,
+                              PaymentPlatform paymentPlatform) {
         return Payment.builder()
                 .paymentDate(paymentRequest.getPaymentDate())
                 .currencyCode(paymentRequest.getCurrencyCode())
                 .sellerCurrencyCode(paymentRequest.getSellerCurrencyCode())
-                .exchangeRate(paymentRequest.getExchangeRate())
+                .exchangeRate(complete.exchangeRate())
                 .amount(paymentRequest.getAmount())
+                .sellerAmount(complete.sellerAmount())
                 .paymentPlatformId(paymentPlatform.getPaymentPlatformId())
                 .paymentPlatformTransactionId(paymentRequest.getPaymentPlatformTransactionId())
                 .build();
-    }
-
-    /** The rate is never filled in for the caller: 1 for one currency must be sent too (HOMELAB-130). */
-    private void validatePaymentExchangeRate(PaymentRequest paymentRequest) {
-        if (paymentRequest.getExchangeRate() == null) {
-            throw new ValidationException("exchangeRate is required on every payment: 1 when the transaction uses "
-                    + "one currency, otherwise the units of the other currency per 1 USD");
-        }
     }
 
     private AddItemInventoryResponse readBackTransactionTree(Long transactionId) {
@@ -561,7 +621,22 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         }
         criteria.setLimit(limit);
         criteria.setOffset(offset);
+        criteria.setCatalogServiceCode(normalizeCatalogServiceCode(criteria.getCatalogServiceCode()));
         return criteria;
+    }
+
+    /** The catalog filter is an external service code. An unknown one is a mistake, not an empty result. */
+    private String normalizeCatalogServiceCode(String catalogServiceCode) {
+        if (catalogServiceCode == null || catalogServiceCode.isBlank()) {
+            return null;
+        }
+        String code = catalogServiceCode.trim().toUpperCase(java.util.Locale.ROOT);
+        boolean known = java.util.Arrays.stream(io.legohunter.data.dto.ExternalService.Service.values())
+                .anyMatch(service -> service.getServiceCode().equals(code));
+        if (!known) {
+            throw new ValidationException("Inventory search catalogServiceCode is not a known service: " + catalogServiceCode);
+        }
+        return code;
     }
 
     private Transactions requireTransaction(Long transactionId) {
@@ -661,7 +736,8 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
                         .toList(),
                 payments.stream()
                         .map(payment -> new TransactionCurrencyRules.PaymentLine(payment.getCurrencyCode(),
-                                payment.getSellerCurrencyCode(), payment.getExchangeRate(), payment.getAmount()))
+                                payment.getSellerCurrencyCode(), payment.getExchangeRate(), payment.getAmount(),
+                                payment.getSellerAmount()))
                         .toList());
     }
 }

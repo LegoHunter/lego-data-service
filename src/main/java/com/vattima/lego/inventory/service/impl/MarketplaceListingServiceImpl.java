@@ -11,6 +11,7 @@ import com.vattima.lego.inventory.service.dto.MarketplaceListingReadinessRespons
 import com.vattima.lego.inventory.service.dto.MarketplaceListingSyncRequestCancelRequest;
 import com.vattima.lego.inventory.service.dto.MarketplaceListingSyncRequestCreateRequest;
 import com.vattima.lego.inventory.service.dto.MarketplaceListingSyncRequestPreviewResponse;
+import com.vattima.lego.inventory.service.exception.MarketplaceListingBlockedException;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.validation.MarketplaceListingDraftBusinessValidator;
@@ -66,6 +67,10 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
     private static final String SYNC_REASON_MANUAL_LISTING_CREATE = "MANUAL_LISTING_CREATE";
     private static final String CREATED_BY_SERVICE = "LegoDataServiceMarketplaceListingSyncRequest";
     private static final String REMOTE_SCOPE_PUBLIC = "PUBLIC";
+    static final String DRAFT_NOT_CREATED = "Marketplace listing draft was not created";
+    static final String DRAFT_NOT_UPDATED = "Marketplace listing draft was not updated";
+    static final String NOT_READY_FOR_LISTING_CREATE = "Marketplace listing is not ready for LISTING_CREATE sync";
+    static final String MARKETPLACE_NOT_SUPPORTED = "Marketplace is not supported";
     private static final String REMOTE_SCOPE_STOCKROOM = "STOCKROOM";
 
     private final BricklinkMarketplaceListingDao bricklinkMarketplaceListingDao;
@@ -98,10 +103,21 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
 
         Set<ItemInventoryExternalCatalogItem> catalogLinks = itemInventoryExternalCatalogItemDao
                 .findByItemInventoryId(itemInventory.getItemInventoryId());
-        ItemInventoryExternalCatalogItem catalogLink = validator
-                .findBricklinkCatalogLink(catalogLinks, request.getExternalCatalogItemId())
-                .orElseThrow(() -> new ValidationException("Inventory item must have a BrickLink catalog link for the requested draft"));
-        validateDraftPreconditions(itemInventory, marketplace, null);
+        // Every failing check is reported at once, as a blocker with its own code (a refusal answers 400).
+        List<MarketplaceListingReadinessIssue> blockers = new ArrayList<>();
+        Optional<ItemInventoryExternalCatalogItem> requestedLink = validator
+                .findBricklinkCatalogLink(catalogLinks, request.getExternalCatalogItemId());
+        if (requestedLink.isEmpty()) {
+            blockers.add(noBricklinkLinkForDraft(catalogLinks, request.getExternalCatalogItemId()));
+        }
+        if (validator.hasBricklinkCatalogLink(catalogLinks)) {
+            // An item BrickLink does not list reports only that, as its readiness does.
+            blockers.addAll(draftPreconditionBlockers(itemInventory, marketplace, null));
+        }
+        if (requestedLink.isEmpty()) {
+            throw new MarketplaceListingBlockedException(DRAFT_NOT_CREATED, blockers);
+        }
+        ItemInventoryExternalCatalogItem catalogLink = requestedLink.get();
 
         MarketplaceListing listing = MarketplaceListing.builder()
                 .itemInventoryId(itemInventory.getItemInventoryId())
@@ -115,7 +131,15 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 .currencyCode(request.getCurrencyCode())
                 .fixedPrice(Boolean.TRUE.equals(request.getFixedPrice()))
                 .build();
-        requireLotDescriptionFits(listing);
+        lotDescriptionBlocker(listing).ifPresent(blockers::add);
+        validator.noLongerListedBlocker(catalogLink).ifPresent(blockers::add);
+        colorBlocker(
+                catalogLink.getExternalCatalogItem().getItemTypeCode(),
+                request.getBricklink() == null ? null : request.getBricklink().getColorId()
+        ).ifPresent(blockers::add);
+        if (!blockers.isEmpty()) {
+            throw new MarketplaceListingBlockedException(DRAFT_NOT_CREATED, blockers);
+        }
         MarketplaceListing persistedListing = marketplaceListingDao.insert(listing);
         BricklinkMarketplaceListing persistedBricklink = bricklinkMarketplaceListingDao.insert(
                 toBricklinkMarketplaceListing(
@@ -132,6 +156,28 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
      * rule the legacy listing migration uses, so every listing gets a title (HOMELAB-40). BrickLink shows the
      * title as the lot description when the listing has no description of its own.
      */
+    private MarketplaceListingReadinessIssue noBricklinkLinkForDraft(
+            Set<ItemInventoryExternalCatalogItem> catalogLinks,
+            Integer requestedCatalogItemId
+    ) {
+        if (!validator.hasBricklinkCatalogLink(catalogLinks)) {
+            return blocker(
+                    MarketplaceListingDraftBusinessValidator.EXCLUDED_FROM_BRICKLINK,
+                    "This item has no BrickLink catalog entry, so it is not sold on BrickLink; no draft is created"
+            );
+        }
+        if (requestedCatalogItemId == null) {
+            return blocker(
+                    MarketplaceListingDraftBusinessValidator.AMBIGUOUS_BRICKLINK_CATALOG_LINK,
+                    MarketplaceListingDraftBusinessValidator.AMBIGUOUS_BRICKLINK_CATALOG_LINK_MESSAGE
+            );
+        }
+        return blocker(
+                MarketplaceListingDraftBusinessValidator.BRICKLINK_CATALOG_LINK_NOT_FOUND,
+                "Inventory item must have a BrickLink catalog link for the requested draft"
+        );
+    }
+
     static String draftTitle(String requestedTitle, ItemInventoryExternalCatalogItem catalogLink) {
         if (requestedTitle != null && !requestedTitle.isBlank()) {
             return requestedTitle;
@@ -169,11 +215,16 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 .findByItemInventoryId(itemInventory.getItemInventoryId());
         String lotDescriptionBefore = lotDescription(listing).text();
 
+        // Every failing check is reported at once, as a blocker with its own code (a refusal answers 400).
+        List<MarketplaceListingReadinessIssue> blockers = new ArrayList<>();
         if (request.getExternalCatalogItemId() != null) {
-            ItemInventoryExternalCatalogItem catalogLink = validator
-                    .findBricklinkCatalogLink(catalogLinks, request.getExternalCatalogItemId())
-                    .orElseThrow(() -> new ValidationException("Inventory item must have the requested BrickLink catalog link"));
-            listing.setExternalCatalogItemId(catalogLink.getExternalCatalogItemId());
+            validator.findBricklinkCatalogLink(catalogLinks, request.getExternalCatalogItemId()).ifPresentOrElse(
+                    catalogLink -> listing.setExternalCatalogItemId(catalogLink.getExternalCatalogItemId()),
+                    () -> blockers.add(blocker(
+                            MarketplaceListingDraftBusinessValidator.BRICKLINK_CATALOG_LINK_NOT_FOUND,
+                            "Inventory item must have the requested BrickLink catalog link"
+                    ))
+            );
         }
         if (request.getListingStatusCode() != null) {
             listing.setListingStatusCode(request.getListingStatusCode());
@@ -196,18 +247,42 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         if (request.getFixedPrice() != null) {
             listing.setFixedPrice(request.getFixedPrice());
         }
-        validateDraftPreconditions(itemInventory, requireExternalService(BRICKLINK.getServiceCode()), marketplaceListingId);
-        requireLotDescriptionFits(listing);
+        blockers.addAll(draftPreconditionBlockers(
+                itemInventory,
+                requireExternalService(BRICKLINK.getServiceCode()),
+                marketplaceListingId
+        ));
+        lotDescriptionBlocker(listing).ifPresent(blockers::add);
+        Optional<BricklinkMarketplaceListing> existingBricklink = bricklinkMarketplaceListingDao.findByMarketplaceListingId(marketplaceListingId);
+        Optional<ItemInventoryExternalCatalogItem> selectedLink = selectedCatalogLink(catalogLinks, listing.getExternalCatalogItemId());
+        if (selectedLink.isEmpty()) {
+            blockers.add(blocker(
+                    MarketplaceListingDraftBusinessValidator.BRICKLINK_CATALOG_LINK_NOT_FOUND,
+                    "Marketplace listing must have its selected BrickLink catalog link"
+            ));
+        } else {
+            if (!validator.isOnBricklink(listing)) {
+                validator.noLongerListedBlocker(selectedLink.get()).ifPresent(blockers::add);
+            }
+            Integer requestedColorId = request.getBricklink() == null ? null : request.getBricklink().getColorId();
+            colorBlocker(
+                    selectedLink.get().getExternalCatalogItem().getItemTypeCode(),
+                    requestedColorId != null
+                            ? requestedColorId
+                            : existingBricklink.map(BricklinkMarketplaceListing::getColorId).orElse(null)
+            ).ifPresent(blockers::add);
+        }
+        if (!blockers.isEmpty()) {
+            throw new MarketplaceListingBlockedException(DRAFT_NOT_UPDATED, blockers);
+        }
         MarketplaceListing persistedListing = marketplaceListingDao.update(listing);
 
-        Optional<BricklinkMarketplaceListing> existingBricklink = bricklinkMarketplaceListingDao.findByMarketplaceListingId(marketplaceListingId);
         BricklinkMarketplaceListing bricklink = applyBricklinkUpdate(
                 existingBricklink.orElseGet(() -> BricklinkMarketplaceListing.builder()
                         .marketplaceListingId(marketplaceListingId)
                         .build()),
                 request.getBricklink(),
-                requireCatalogLink(catalogLinks, listing.getExternalCatalogItemId())
-                        .getExternalCatalogItem().getItemTypeCode()
+                selectedLink.get().getExternalCatalogItem().getItemTypeCode()
         );
         BricklinkMarketplaceListing persistedBricklink = existingBricklink.isPresent()
                 ? bricklinkMarketplaceListingDao.update(bricklink)
@@ -230,11 +305,20 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
      * The owner's rule (HOMELAB-82): a lot Description over BrickLink's 255 characters is never trimmed, it is an
      * error to fix in the listing's description or title.
      */
-    private void requireLotDescriptionFits(MarketplaceListing listing) {
+    private Optional<MarketplaceListingReadinessIssue> lotDescriptionBlocker(MarketplaceListing listing) {
         BricklinkLotText.Description description = lotDescription(listing);
-        if (description.tooLong()) {
-            throw new ValidationException(description.tooLongMessage());
-        }
+        return description.tooLong()
+                ? Optional.of(blocker(
+                        MarketplaceListingDraftBusinessValidator.BRICKLINK_DESCRIPTION_TOO_LONG,
+                        description.tooLongMessage()
+                ))
+                : Optional.empty();
+    }
+
+    /** The color a BrickLink lot of this item type may not have, as a blocker; empty when the color is fine. */
+    private Optional<MarketplaceListingReadinessIssue> colorBlocker(String itemTypeCode, Integer colorId) {
+        BricklinkInventoryColorPolicy.Resolution color = BricklinkInventoryColorPolicy.resolve(itemTypeCode, colorId);
+        return color.valid() ? Optional.empty() : Optional.of(blocker(color.errorCode(), color.message()));
     }
 
     /**
@@ -308,7 +392,9 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         );
         List<MarketplaceListingReadinessIssue> warnings = validator.warnings(
                 itemInventory,
-                itemInventoryPhotoDao.findByItemInventoryId(itemInventoryId)
+                itemInventoryPhotoDao.findByItemInventoryId(itemInventoryId),
+                catalogLinks,
+                listing.orElse(null)
         );
         return MarketplaceListingReadinessResponse.builder()
                 .itemInventoryId(itemInventoryId)
@@ -338,10 +424,7 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         MarketplaceListingSyncRequestCreateRequest effectiveRequest = requestOrDefault(request);
         MarketplaceListingSyncRequestPreviewResponse preview = syncRequestPreview(listing, effectiveRequest, null);
         if (!preview.isReadyForSyncRequest()) {
-            throw new ValidationException("Marketplace listing is not ready for LISTING_CREATE sync: "
-                    + preview.getBlockers().stream()
-                    .map(MarketplaceListingReadinessIssue::getCode)
-                    .collect(Collectors.joining(", ")));
+            throw new MarketplaceListingBlockedException(NOT_READY_FOR_LISTING_CREATE, preview.getBlockers());
         }
         MarketplaceListingSyncRequest inserted = marketplaceListingSyncRequestDao.insert(preview.getSyncRequestCandidate());
         return syncRequestPreview(listing, effectiveRequest, inserted);
@@ -405,7 +488,10 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 )));
         BricklinkLotText.Description lotDescription = lotDescription(listing);
         if (lotDescription.tooLong()) {
-            blockers.add(blocker("BRICKLINK_DESCRIPTION_TOO_LONG", lotDescription.tooLongMessage()));
+            blockers.add(blocker(
+                    MarketplaceListingDraftBusinessValidator.BRICKLINK_DESCRIPTION_TOO_LONG,
+                    lotDescription.tooLongMessage()
+            ));
         }
         if (!activeRequests.isEmpty() && insertedSyncRequest == null) {
             blockers.add(blocker(
@@ -455,27 +541,41 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 .build();
     }
 
-    private void validateDraftPreconditions(
+    private List<MarketplaceListingReadinessIssue> draftPreconditionBlockers(
             ItemInventory itemInventory,
             ExternalService marketplace,
             Integer currentMarketplaceListingId
     ) {
+        List<MarketplaceListingReadinessIssue> blockers = new ArrayList<>();
         if (!Boolean.TRUE.equals(itemInventory.getActive())) {
-            throw new ValidationException("Inventory item must be active before creating a marketplace listing draft");
+            blockers.add(blocker(
+                    MarketplaceListingDraftBusinessValidator.INVENTORY_INACTIVE,
+                    "Inventory item must be active before creating a marketplace listing draft"
+            ));
         }
         if (!MarketplaceListingDraftBusinessValidator.SALE_INTENT_SELLABLE.equals(itemInventory.getSaleIntentCode())) {
-            throw new ValidationException("Inventory item must have saleIntentCode SELLABLE before creating a marketplace listing draft");
+            blockers.add(blocker(
+                    MarketplaceListingDraftBusinessValidator.INVENTORY_NOT_SELLABLE,
+                    "Inventory item must have saleIntentCode SELLABLE before creating a marketplace listing draft"
+            ));
         }
         if (!MarketplaceListingDraftBusinessValidator.INVENTORY_STATE_AVAILABLE.equals(itemInventory.getInventoryStateCode())) {
-            throw new ValidationException("Inventory item must have inventoryStateCode AVAILABLE before creating a marketplace listing draft");
+            blockers.add(blocker(
+                    MarketplaceListingDraftBusinessValidator.INVENTORY_NOT_AVAILABLE,
+                    "Inventory item must have inventoryStateCode AVAILABLE before creating a marketplace listing draft"
+            ));
         }
         if (validator.hasOpenListingForMarketplace(
                 marketplaceListingDao.findByItemInventoryId(itemInventory.getItemInventoryId()),
                 marketplace.getExternalServiceId(),
                 currentMarketplaceListingId
         )) {
-            throw new ValidationException("Inventory item already has an open marketplace listing for " + marketplace.getServiceCode());
+            blockers.add(blocker(
+                    MarketplaceListingDraftBusinessValidator.OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS,
+                    "Inventory item already has an open marketplace listing for " + marketplace.getServiceCode()
+            ));
         }
+        return blockers;
     }
 
     private MarketplaceListingDraftResponse toResponse(
@@ -544,7 +644,11 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
                 listing.getColorId()
         );
         if (!color.valid()) {
-            throw new ValidationException(color.message());
+            // The callers check the color before they write anything; this only guards a new caller.
+            throw new MarketplaceListingBlockedException(
+                    DRAFT_NOT_UPDATED,
+                    List.of(blocker(color.errorCode(), color.message()))
+            );
         }
         listing.setColorId(color.effectiveColorId());
         if (!properties.isProduction()) {
@@ -570,15 +674,14 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
         }
     }
 
-    private ItemInventoryExternalCatalogItem requireCatalogLink(
+    private Optional<ItemInventoryExternalCatalogItem> selectedCatalogLink(
             Set<ItemInventoryExternalCatalogItem> catalogLinks,
             Integer externalCatalogItemId
     ) {
         return catalogLinks.stream()
-                .filter(link -> externalCatalogItemId.equals(link.getExternalCatalogItemId()))
+                .filter(link -> Objects.equals(externalCatalogItemId, link.getExternalCatalogItemId()))
                 .filter(link -> link.getExternalCatalogItem() != null)
-                .findFirst()
-                .orElseThrow(() -> new ValidationException("Marketplace listing must have its selected BrickLink catalog link"));
+                .findFirst();
     }
 
     private ItemInventory requireInventory(Integer itemInventoryId) {
@@ -604,7 +707,10 @@ public class MarketplaceListingServiceImpl implements MarketplaceListingService 
     private String requireSupportedMarketplace(String marketplaceCode) {
         String normalizedMarketplaceCode = validator.normalizeMarketplaceCode(marketplaceCode);
         if (!BRICKLINK.getServiceCode().equals(normalizedMarketplaceCode)) {
-            throw new ValidationException("Only BRICKLINK marketplace listing drafts are supported in Phase 4");
+            throw new MarketplaceListingBlockedException(MARKETPLACE_NOT_SUPPORTED, List.of(blocker(
+                    MarketplaceListingDraftBusinessValidator.UNSUPPORTED_MARKETPLACE,
+                    MarketplaceListingDraftBusinessValidator.UNSUPPORTED_MARKETPLACE_MESSAGE
+            )));
         }
         return normalizedMarketplaceCode;
     }

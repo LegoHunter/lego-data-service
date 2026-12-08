@@ -24,7 +24,15 @@ Phase 1 behavior:
 - Creates one acquisition `transactions` row.
 - Requires at least one inventory item and one payment.
 - Creates one `item_inventory` row per owned LEGO item.
-- Creates the primary BrickLink `item_inventory_external_catalog_item` link.
+- Creates the item's primary `item_inventory_external_catalog_item` link, to the catalog entry that identifies the item:
+  - `itemNumber` alone names a BrickLink item, as it always has.
+  - `itemTypeCode` (`S` set, `G` gear, `B` book) is the item type of `itemNumber`. It is optional, and needed only for a number that several item types share: BrickLink numbers each type on its own, so set `918-1` and gear item `918-1` are different items. Such a number without `itemTypeCode` is a 400 that lists the types; no type is preferred.
+  - `catalogServiceCode` plus `itemNumber` names an entry of another catalog. For a wooden toy that is `"catalogServiceCode": "LEGO"` and the entry's key, for example `"itemNumber": "330-ferry-1957"`. The key is not the Product Number: a Product Number given as the key is refused, and the message lists the keys of the entries that carry that number.
+  - `externalCatalogItemId` names the entry by its id instead, and excludes the other two fields.
+  - Only `BRICKLINK` and `LEGO` entries can identify an owned item.
+- For an item identified by another catalog, `secondaryBricklinkItemNumber` names BrickLink's item for the same toy. It becomes a secondary link. `secondaryBricklinkItemTypeCode` is its item type, under the same rule as `itemTypeCode`.
+- Every item's catalog entries are checked before the first write. An unknown entry is a 400 and nothing is stored.
+- `POST /api/v1/transactions`, the older intake path, records BrickLink items only, on purpose. It refuses a request that names another catalog, an `externalCatalogItemId` or a `secondaryBricklinkItemNumber`. It takes `itemTypeCode` under the same rule.
 - Creates `transaction_item` rows.
 - Creates `transaction_cost` rows for transaction-level fees only; transaction-level costs must not use `PRICE`.
 - Creates `transaction_item_cost` rows for item-level costs; every transaction item must have one `PRICE` cost.
@@ -43,6 +51,21 @@ Compatibility:
 Phase 2 read/search/correction behavior:
 
 - `POST /api/v1/inventory/search` searches owned inventory using an optional `ItemInventorySearchCriteria` request body with filters for item number, description, box number, inventory state, sale intent, active flag, owned-item details, condition codes, transaction date range, limit, and offset. Each result includes the `itemInventory` row plus the set of transactions in which that inventory row appears. Each transaction context includes the `transactions` row, transaction-level costs, the matching `transaction_item`, and that transaction item's costs. Search responses intentionally exclude payment data.
+  - `itemNumber` matches a catalog item's key (a BrickLink item number such as `7750-1`) or the Product Number of a LEGO wooden toys catalog entry. `catalogServiceCode` (`BRICKLINK`, `LEGO`) limits the match to one catalog, so `330` in BrickLink and Product Number `330` in the wooden toys catalog can be told apart; an unknown code is a 400. On its own it selects items that have a link in that catalog.
+  - An item is returned with all of its catalog links, whichever one matched. `limit`, `offset` and `total` count items, not links.
+- `GET /api/v1/items/number/{itemNumber}` returns the catalog item with that key. `catalogServiceCode` names the catalog; omitted means BrickLink. `itemTypeCode` names the item type; a number that several item types share is a 400 without it, and the message lists the types. A miss is a 200 with an empty body; an unknown catalog code is a 400.
+- `GET /api/v1/items/lego-wooden-toys?productNumber=330&title=ferry` searches the wooden toys catalog by Product Number (full match, case ignored), by text in the English or original title, or both. One Product Number can return several entries, because LEGO reused numbers. Each entry carries its `externalItemKey` and `externalCatalogItemId`, either of which names it at intake, plus titles, years and its picture count. `limit` defaults to 50 (maximum 200).
+- Custom wooden toys catalog entries and pictures, under `/api/v1/items/lego-wooden-toys`:
+  - `GET /{externalCatalogItemId}` returns one entry in full, with its pictures described but without their bytes.
+  - `POST` adds a custom entry for a toy LEGO's catalog does not list (201). The body has `externalItemKey` (in the style of LEGO's keys, such as `27-locomotive-1936`), `productNumber`, a title (`englishTitle` or `originalTitle`) and optionally `alternateNumberText`, `launchYearText`, `exitYearText`, `averageSizeText`, `seriesText`, `notesOriginal`, `notesEnglish`. The entry is stored with `entrySource` `CUSTOM`, and a capture load never changes it. It is named at intake like any other entry.
+  - `PUT /{externalCatalogItemId}` replaces the fields of a custom entry, its key included.
+  - `GET /{externalCatalogItemId}/images` lists an entry's pictures; `GET /{externalCatalogItemId}/images/{imageId}` returns one picture's bytes.
+  - `POST /{externalCatalogItemId}/images` adds a custom picture to any entry, LEGO's or custom, as a multipart form: `file`, `sourceNote` (required: who made or posted it, and where) and `sourceUrl` (optional). JPEG, PNG, GIF, BMP and WebP are accepted, up to `lego.wooden-toys.max-custom-picture-bytes` (20 MB).
+  - `DELETE /{externalCatalogItemId}/images/{imageId}` removes a custom picture (204).
+  - LEGO's own entries and pictures change only through a capture. Editing one of LEGO's entries, removing one of LEGO's pictures, a key that is already used, and a picture the entry already holds are each answered 409 with code `CATALOG_ENTRY_RULE`. An unknown entry or picture is a 404.
+  - No picture is published anywhere: these requests are for the owner's own use.
+- `PUT /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/primary` makes one of the item's existing catalog links its primary link; the link that was primary becomes secondary. An item has exactly one primary catalog link, of any catalog. A change that would leave an item with two, or with none, is answered 409 with code `CATALOG_LINK_RULE`.
+- `PUT /api/v1/inventory/{itemInventoryId}/catalog-links/{externalCatalogItemId}/replacement` moves a secondary catalog link to another catalog item of the same catalog (body `{"externalCatalogItemId": <new>}`): the repair when BrickLink renumbered an item. Open listings that named the old catalog item follow. A catalog item BrickLink no longer lists carries `noLongerListed: true`; it is refused for a new link and blocks a new lot with `BRICKLINK_ITEM_NO_LONGER_LISTED`.
 - `GET /api/v1/transactions/{transactionId}` returns the complete persisted acquisition transaction tree.
 - `PATCH /api/v1/transactions/{transactionId}` updates transaction header fields such as date, parties, transaction platform, order id, and notes.
 - `POST /api/v1/transactions/{transactionId}/costs`, `PUT /api/v1/transactions/{transactionId}/costs/{transactionCostId}`, and `DELETE /api/v1/transactions/{transactionId}/costs/{transactionCostId}` add, update, or delete one transaction-level cost row.
@@ -62,8 +85,14 @@ Phase 2 correction rules:
 - Total payments must equal total transaction costs after every committed intake or correction.
 - Total transaction costs include all transaction-level costs plus all transaction-item costs.
 - A transaction uses one currency, or two: USD and the other party's (HOMELAB-130). Every cost's and payment's `currencyCode` and every payment's `sellerCurrencyCode` count; a third currency, or two without USD, is rejected.
-- Every payment carries `exchangeRate`; the service never fills it in. With one currency it must be `1`. With two it is the units of the other currency per 1 USD (PayPal's "1 USD = 1.3606 CAD" is `1.3606`), and all payments in the transaction share it.
-- With two currencies the payments-equal-costs check converts both sides to USD and allows one cent per converted line for rounding.
+- A payment says what was paid (`amount`, in `currencyCode`) and what that settled (`sellerAmount`, in `sellerCurrencyCode`). `exchangeRate` is the units of the other currency per 1 USD (PayPal's "1 USD = 1.3606 CAD" is `1.3606`). Both are stored (HOMELAB-185):
+  - Made and received in USD: `exchangeRate` and `sellerAmount` may be left out. The service stores rate `1` and the amount as settled. Any other rate, or a different `sellerAmount`, is rejected.
+  - Converted (the two currencies differ): give `sellerAmount` or `exchangeRate`. A card statement shows two amounts, so `"amount": 987.32, "sellerAmount": 7720.00` is the usual form, and the service computes the rate (stored with five decimals). With a rate only, the service computes `sellerAmount`. If both are given they must agree.
+  - Made and received in another currency: `exchangeRate` is required (`1` when the whole transaction is in that currency).
+- Each payment has its own rate. Payments made on different days are converted at different rates.
+- A fee paid to a third party (a PayPal fee, a bank's foreign transaction fee) is a `FEE` cost plus a USD payment of the same transaction.
+- With two currencies the payments-equal-costs check compares both sides in USD. Costs in the other currency are converted at the transaction's effective rate: everything the payments settled in the other currency, divided by what that cost in USD. One cent per converted line is allowed for rounding.
+- Payments recorded before `sellerAmount` existed have none; for them the amount settled is `amount` x `exchangeRate`.
 - Transaction-level costs must not use `PRICE`; `PRICE` belongs on each transaction item.
 - Each transaction item must have exactly one item-level `PRICE` cost.
 - Cost/payment corrections are intentionally row-scoped add/update/delete operations.
@@ -78,6 +107,7 @@ Phase 3/4 marketplace listing draft/readiness behavior:
 - `DELETE /api/v1/marketplace-listings/{marketplaceListingId}` marks one local listing draft `REMOVED`.
 - `GET /api/v1/marketplace-listings/{marketplaceListingId}/sync-request-preview` previews whether a local BrickLink draft can create a durable `LISTING_CREATE` sync request.
 - `POST /api/v1/marketplace-listings/{marketplaceListingId}/sync-requests` creates a pending local `LISTING_CREATE` sync request when readiness has no blockers.
+- A refused draft creation, draft change or sync request answers `400` with `message` and a `blockers` array: one entry per failing check, each with `code`, `severity` and `message`, the same entries readiness and the preview report. Every failing check is reported at once and nothing is written. Readiness and the preview answer `200` with their `blockers`, because "not ready" is their answer, not an error.
 - `GET /api/v1/marketplace-listings/{marketplaceListingId}/sync-requests` lists sync requests for one marketplace listing.
 - `GET /api/v1/marketplace-listings/sync-requests/{marketplaceListingSyncRequestId}` returns one sync request.
 - `PATCH /api/v1/marketplace-listings/sync-requests/{marketplaceListingSyncRequestId}/cancel` cancels a pending sync request.
@@ -105,7 +135,10 @@ BrickLink color semantics:
 
 - SET catalog items use `colorId=0` (`Not Applicable`). A missing SET color is normalized to `0`; a nonzero SET
   color is rejected.
-- Color-specific BrickLink item types require a positive `colorId` before a draft can become sync-ready.
+- GEAR and BOOK catalog items need no color: a missing `colorId` is normalized to `0`, and a positive one is
+  kept. A wooden toy is listed from its BrickLink "Toy, Early" item, which is gear.
+- The other BrickLink item types (parts, minifigures) require a positive `colorId` before a draft can become
+  sync-ready.
 - The service applies this policy on both draft create/update and readiness evaluation, using the shared
   `lego-data` `BricklinkInventoryColorPolicy`.
 

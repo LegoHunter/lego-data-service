@@ -4,6 +4,7 @@ import com.vattima.lego.inventory.service.config.MarketplaceListingDraftProperti
 import com.vattima.lego.inventory.service.dto.MarketplaceListingReadinessIssue;
 import io.legohunter.data.bricklink.BricklinkInventoryColorPolicy;
 import io.legohunter.data.dto.BricklinkMarketplaceListing;
+import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventoryPhoto;
@@ -26,7 +27,27 @@ public class MarketplaceListingDraftBusinessValidator {
     public static final String SALE_INTENT_SELLABLE = "SELLABLE";
     public static final String INVENTORY_STATE_AVAILABLE = "AVAILABLE";
     public static final String SEVERITY_BLOCKER = "BLOCKER";
-    public static final String SEVERITY_WARN = "WARN";
+    public static final String SEVERITY_WARN = "WARN";
+    public static final String EXCLUDED_FROM_BRICKLINK = "EXCLUDED_FROM_BRICKLINK";
+    public static final String EXCLUDED_FROM_BRICKLINK_MESSAGE =
+            "This item has no BrickLink catalog entry, so it is not sold on BrickLink. Nothing needs fixing.";
+    public static final String AMBIGUOUS_BRICKLINK_CATALOG_LINK = "AMBIGUOUS_BRICKLINK_CATALOG_LINK";
+    public static final String AMBIGUOUS_BRICKLINK_CATALOG_LINK_MESSAGE =
+            "Inventory item has several BrickLink catalog links and none is primary; name the one to list with externalCatalogItemId";
+    public static final String UNSUPPORTED_MARKETPLACE = "UNSUPPORTED_MARKETPLACE";
+    public static final String UNSUPPORTED_MARKETPLACE_MESSAGE =
+            "Only BRICKLINK marketplace listing drafts are supported in Phase 4";
+    public static final String INVENTORY_INACTIVE = "INVENTORY_INACTIVE";
+    public static final String INVENTORY_NOT_SELLABLE = "INVENTORY_NOT_SELLABLE";
+    public static final String INVENTORY_NOT_AVAILABLE = "INVENTORY_NOT_AVAILABLE";
+    public static final String BRICKLINK_CATALOG_LINK_NOT_FOUND = "BRICKLINK_CATALOG_LINK_NOT_FOUND";
+    public static final String OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS = "OPEN_MARKETPLACE_LISTING_ALREADY_EXISTS";
+    public static final String BRICKLINK_DESCRIPTION_TOO_LONG = "BRICKLINK_DESCRIPTION_TOO_LONG";
+    /**
+     * The item's BrickLink link points at a catalog item BrickLink no longer lists: BrickLink renumbered or
+     * removed it. BrickLink refuses a new lot for such a number.
+     */
+    public static final String BRICKLINK_ITEM_NO_LONGER_LISTED = "BRICKLINK_ITEM_NO_LONGER_LISTED";
 
     public String normalizeMarketplaceCode(String marketplaceCode) {
         return marketplaceCode == null ? null : marketplaceCode.trim().toUpperCase();
@@ -42,25 +63,34 @@ public class MarketplaceListingDraftBusinessValidator {
     ) {
         List<MarketplaceListingReadinessIssue> blockers = new ArrayList<>();
         if (!BRICKLINK.getServiceCode().equals(marketplaceCode)) {
-            blockers.add(blocker("UNSUPPORTED_MARKETPLACE",
-                    "Only BRICKLINK marketplace listing drafts are supported in Phase 4"));
+            blockers.add(blocker(UNSUPPORTED_MARKETPLACE, UNSUPPORTED_MARKETPLACE_MESSAGE));
+            return blockers;
+        }
+        if (!hasBricklinkCatalogLink(catalogLinks)) {
+            // Not a fault: BrickLink's catalog does not list this item, so BrickLink is not a marketplace
+            // for it (a wooden toy without a BrickLink entry, for one). Nothing else is worth reporting.
+            blockers.add(blocker(EXCLUDED_FROM_BRICKLINK, EXCLUDED_FROM_BRICKLINK_MESSAGE));
             return blockers;
         }
         if (!Boolean.TRUE.equals(itemInventory.getActive())) {
-            blockers.add(blocker("INVENTORY_INACTIVE",
+            blockers.add(blocker(INVENTORY_INACTIVE,
                     "Inventory item must be active before it can be synced to a marketplace"));
         }
         if (!SALE_INTENT_SELLABLE.equals(itemInventory.getSaleIntentCode())) {
-            blockers.add(blocker("INVENTORY_NOT_SELLABLE",
+            blockers.add(blocker(INVENTORY_NOT_SELLABLE,
                     "Inventory item must have saleIntentCode SELLABLE before marketplace sync"));
         }
         if (!INVENTORY_STATE_AVAILABLE.equals(itemInventory.getInventoryStateCode())) {
-            blockers.add(blocker("INVENTORY_NOT_AVAILABLE",
+            blockers.add(blocker(INVENTORY_NOT_AVAILABLE,
                     "Inventory item must have inventoryStateCode AVAILABLE before marketplace sync"));
         }
-        if (findPrimaryBricklinkCatalogLink(catalogLinks).isEmpty()) {
-            blockers.add(blocker("MISSING_PRIMARY_BRICKLINK_CATALOG_LINK",
-                    "Inventory item must have a primary BrickLink catalog link before marketplace sync"));
+        if (findBricklinkCatalogLink(catalogLinks, null).isEmpty()) {
+            blockers.add(blocker(AMBIGUOUS_BRICKLINK_CATALOG_LINK, AMBIGUOUS_BRICKLINK_CATALOG_LINK_MESSAGE));
+        }
+        if (!isOnBricklink(marketplaceListing)) {
+            // A lot that BrickLink already holds keeps working under BrickLink's own renumbering, so only a
+            // lot that is still to be created is blocked. The published one gets a warning.
+            listedLink(catalogLinks, marketplaceListing).flatMap(this::noLongerListedBlocker).ifPresent(blockers::add);
         }
         Optional.ofNullable(marketplaceListing).ifPresentOrElse(listing -> {
             if (listing.getUnitPrice() == null) {
@@ -95,6 +125,61 @@ public class MarketplaceListingDraftBusinessValidator {
         return blockers;
     }
 
+    public List<MarketplaceListingReadinessIssue> warnings(
+            ItemInventory itemInventory,
+            Set<ItemInventoryPhoto> photos,
+            Set<ItemInventoryExternalCatalogItem> catalogLinks,
+            MarketplaceListing marketplaceListing
+    ) {
+        List<MarketplaceListingReadinessIssue> warnings = warnings(itemInventory, photos);
+        if (isOnBricklink(marketplaceListing)) {
+            listedLink(catalogLinks, marketplaceListing)
+                    .map(ItemInventoryExternalCatalogItem::getExternalCatalogItem)
+                    .filter(catalogItem -> Boolean.TRUE.equals(catalogItem.getNoLongerListed()))
+                    .ifPresent(catalogItem -> warnings.add(MarketplaceListingReadinessIssue.builder()
+                            .code(BRICKLINK_ITEM_NO_LONGER_LISTED)
+                            .severity(SEVERITY_WARN)
+                            .message(noLongerListedMessage(catalogItem)
+                                    + " The lot is already on BrickLink and stays as it is.")
+                            .build()));
+        }
+        return warnings;
+    }
+
+    /**
+     * A blocker when the link points at a catalog item BrickLink no longer lists, empty otherwise. BrickLink
+     * refuses a new lot for such a number, so this is reported before a lot request is sent.
+     */
+    public Optional<MarketplaceListingReadinessIssue> noLongerListedBlocker(ItemInventoryExternalCatalogItem catalogLink) {
+        return Optional.ofNullable(catalogLink.getExternalCatalogItem())
+                .filter(catalogItem -> Boolean.TRUE.equals(catalogItem.getNoLongerListed()))
+                .map(catalogItem -> blocker(BRICKLINK_ITEM_NO_LONGER_LISTED, noLongerListedMessage(catalogItem)));
+    }
+
+    /** Says which item is gone and what to do about it. */
+    public static String noLongerListedMessage(ExternalCatalogItem catalogItem) {
+        return ("BrickLink no longer lists item %s (%s): it was renumbered or removed. "
+                + "Replace the item's catalog link with the current BrickLink item.")
+                .formatted(catalogItem.getExternalItemKey(), catalogItem.getItemName());
+    }
+
+    /** Whether BrickLink already holds a lot for this listing. */
+    public boolean isOnBricklink(MarketplaceListing marketplaceListing) {
+        return marketplaceListing != null
+                && marketplaceListing.getExternalListingId() != null
+                && !marketplaceListing.getExternalListingId().isBlank();
+    }
+
+    private Optional<ItemInventoryExternalCatalogItem> listedLink(
+            Set<ItemInventoryExternalCatalogItem> catalogLinks,
+            MarketplaceListing marketplaceListing
+    ) {
+        return findBricklinkCatalogLink(
+                catalogLinks,
+                marketplaceListing == null ? null : marketplaceListing.getExternalCatalogItemId()
+        );
+    }
+
     public List<MarketplaceListingReadinessIssue> warnings(ItemInventory itemInventory, Set<ItemInventoryPhoto> photos) {
         List<MarketplaceListingReadinessIssue> warnings = new ArrayList<>();
         if (SALE_INTENT_SELLABLE.equals(itemInventory.getSaleIntentCode()) && photos.isEmpty()) {
@@ -115,18 +200,42 @@ public class MarketplaceListingDraftBusinessValidator {
                 .findFirst();
     }
 
+    /** Whether the item is linked to any BrickLink catalog item, primary or not. */
+    public boolean hasBricklinkCatalogLink(Set<ItemInventoryExternalCatalogItem> catalogLinks) {
+        return !bricklinkCatalogLinks(catalogLinks).isEmpty();
+    }
+
+    /**
+     * The BrickLink link a draft is made from. With a catalog item named, it is that link. Without one, it
+     * is the primary BrickLink link, or else the item's only BrickLink link: a wooden toy is identified by
+     * its wooden toys entry, and its BrickLink item is a secondary link. Empty when the named link is not a
+     * BrickLink link of the item, when the item has no BrickLink link, or when it has several and none is
+     * primary.
+     */
     public Optional<ItemInventoryExternalCatalogItem> findBricklinkCatalogLink(
             Set<ItemInventoryExternalCatalogItem> catalogLinks,
             Integer externalCatalogItemId
     ) {
         if (externalCatalogItemId == null) {
-            return findPrimaryBricklinkCatalogLink(catalogLinks);
+            Optional<ItemInventoryExternalCatalogItem> primary = findPrimaryBricklinkCatalogLink(catalogLinks);
+            if (primary.isPresent()) {
+                return primary;
+            }
+            List<ItemInventoryExternalCatalogItem> bricklinkLinks = bricklinkCatalogLinks(catalogLinks);
+            return bricklinkLinks.size() == 1 ? Optional.of(bricklinkLinks.get(0)) : Optional.empty();
         }
         return catalogLinks.stream()
                 .filter(link -> externalCatalogItemId.equals(link.getExternalCatalogItemId()))
                 .filter(link -> link.getExternalCatalogItem() != null)
                 .filter(link -> BRICKLINK.getExternalServiceId().equals(link.getExternalCatalogItem().getExternalServiceId()))
                 .findFirst();
+    }
+
+    private List<ItemInventoryExternalCatalogItem> bricklinkCatalogLinks(Set<ItemInventoryExternalCatalogItem> catalogLinks) {
+        return catalogLinks.stream()
+                .filter(link -> link.getExternalCatalogItem() != null)
+                .filter(link -> BRICKLINK.getExternalServiceId().equals(link.getExternalCatalogItem().getExternalServiceId()))
+                .toList();
     }
 
     public boolean hasOpenListingForMarketplace(

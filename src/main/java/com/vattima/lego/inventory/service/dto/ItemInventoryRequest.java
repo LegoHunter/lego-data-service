@@ -13,7 +13,6 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import io.legohunter.data.validation.ConditionCodeExists;
-import io.legohunter.data.validation.ItemNumberExists;
 import io.legohunter.data.validation.TransactionTypeExists;
 import com.vattima.lego.inventory.service.validation.UniqueCostTypeCode;
 import org.hibernate.validator.constraints.Range;
@@ -26,9 +25,34 @@ import java.util.List;
 @AllArgsConstructor
 @Valid
 public class ItemInventoryRequest {
-    @NotBlank
-    @ItemNumberExists(externalService = "BRICKLINK")
+    /**
+     * The key of the catalog entry that identifies the item, in the catalog {@link #catalogServiceCode}
+     * names: a BrickLink item number, or the key of a wooden toys catalog entry. Required unless
+     * {@link #externalCatalogItemId} is given. Checked against the catalog by the service.
+     */
     private String itemNumber;
+
+    /**
+     * The item type of {@link #itemNumber}: for BrickLink {@code S} (set), {@code G} (gear) or {@code B}
+     * (book). Optional. Needed only when items of several types share the number, as set {@code 918-1} and
+     * gear item {@code 918-1} do; such a number without a type is refused.
+     */
+    private String itemTypeCode;
+
+    /** The catalog {@link #itemNumber} belongs to: {@code BRICKLINK} or {@code LEGO}. Omitted means BrickLink. */
+    private String catalogServiceCode;
+
+    /** The catalog entry by its id, instead of {@link #catalogServiceCode} and {@link #itemNumber}. */
+    private Integer externalCatalogItemId;
+
+    /**
+     * The BrickLink item of the same toy, for an item identified by another catalog. It becomes a
+     * secondary catalog link.
+     */
+    private String secondaryBricklinkItemNumber;
+
+    /** The item type of {@link #secondaryBricklinkItemNumber}, as {@link #itemTypeCode} is for {@link #itemNumber}. */
+    private String secondaryBricklinkItemTypeCode;
 
     private String description;
 
