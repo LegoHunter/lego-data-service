@@ -4,6 +4,7 @@ import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.logging.LogExecution;
 import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
+import io.legohunter.data.dao.LegoWoodenToyBricklinkPairDao;
 import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.LegoWoodenToyCatalogEntry;
@@ -29,6 +30,7 @@ public class ExternalItemController {
 
     private final ExternalCatalogItemDao externalCatalogItemDao;
     private final LegoWoodenToyCatalogDao legoWoodenToyCatalogDao;
+    private final LegoWoodenToyBricklinkPairDao legoWoodenToyBricklinkPairDao;
 
     @GetMapping
     @LogExecution
@@ -64,7 +66,8 @@ public class ExternalItemController {
     /**
      * Searches the wooden toys catalog by Product Number, by words of a title, or both. One Product
      * Number can return several entries, because LEGO reused numbers; each entry carries the key that
-     * names it at intake.
+     * names it at intake, and the BrickLink items offered for it: pairs the owner has confirmed first, then
+     * what the number rule suggests.
      */
     @GetMapping("/lego-wooden-toys")
     @LogExecution
@@ -79,7 +82,11 @@ public class ExternalItemController {
         if (effectiveLimit < 1 || effectiveLimit > MAX_WOODEN_TOYS_LIMIT) {
             throw new ValidationException("Wooden toys search limit must be between 1 and " + MAX_WOODEN_TOYS_LIMIT);
         }
-        return ResponseEntity.ok(legoWoodenToyCatalogDao.searchEntries(productNumber, title, effectiveLimit));
+        List<LegoWoodenToyCatalogEntry> entries = legoWoodenToyCatalogDao.searchEntries(productNumber, title, effectiveLimit);
+        // Each entry comes with the BrickLink items offered for it, so the owner can name one at intake.
+        entries.forEach(entry -> entry.setBricklinkCandidates(
+                legoWoodenToyBricklinkPairDao.findCandidates(entry.getExternalCatalogItemId())));
+        return ResponseEntity.ok(entries);
     }
 
     private static boolean isBlank(String value) {

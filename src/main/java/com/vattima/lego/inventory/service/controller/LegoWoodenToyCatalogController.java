@@ -1,6 +1,7 @@
 package com.vattima.lego.inventory.service.controller;
 
 import com.vattima.lego.inventory.service.api.LegoWoodenToyCatalogService;
+import com.vattima.lego.inventory.service.api.WoodenToyBricklinkPairService;
 import com.vattima.lego.inventory.service.dto.WoodenToyEntryRequest;
 import com.vattima.lego.inventory.service.dto.WoodenToyEntryResponse;
 import com.vattima.lego.inventory.service.exception.ValidationException;
@@ -38,11 +39,15 @@ import java.util.List;
 @RequiredArgsConstructor
 public class LegoWoodenToyCatalogController {
     private final LegoWoodenToyCatalogService legoWoodenToyCatalogService;
+    private final WoodenToyBricklinkPairService woodenToyBricklinkPairService;
 
+    /** One entry in full, with the BrickLink items offered for it. */
     @GetMapping("/{externalCatalogItemId}")
     @LogExecution
     public ResponseEntity<WoodenToyEntryResponse> findEntry(@PathVariable Integer externalCatalogItemId) {
-        return ResponseEntity.ok(legoWoodenToyCatalogService.findEntry(externalCatalogItemId));
+        WoodenToyEntryResponse entry = legoWoodenToyCatalogService.findEntry(externalCatalogItemId);
+        entry.setBricklinkCandidates(woodenToyBricklinkPairService.findCandidates(externalCatalogItemId));
+        return ResponseEntity.ok(entry);
     }
 
     /** Adds a custom entry: 201 with the entry. A key that is already used is a 409. */

@@ -17,7 +17,7 @@
 
     <properties>
         <java.version>21</java.version>
-        <lego-data.version>1.1.0</lego-data.version>
+        <lego-data.version>1.1.1-SNAPSHOT</lego-data.version>
         <aws.java.sdk.version>2.28.18</aws.java.sdk.version>
         <mybatis-spring-boot-starter.version>3.0.3</mybatis-spring-boot-starter.version>
         <lombok.version>1.18.42</lombok.version>
