@@ -12,6 +12,7 @@ import io.legohunter.data.dao.ItemInventoryPhotoDao;
 import io.legohunter.data.dao.ItemInventorySaleIntentDao;
 import io.legohunter.data.dao.ItemInventorySeedSourceDao;
 import io.legohunter.data.dao.ItemInventoryStateDao;
+import io.legohunter.data.dao.LegoWoodenToyBricklinkPairDao;
 import io.legohunter.data.dao.LegoWoodenToyCatalogDao;
 import io.legohunter.data.dao.MarketplaceListingDao;
 import io.legohunter.data.dao.MarketplaceListingSyncRequestDao;
@@ -71,6 +72,8 @@ class LegoDataServiceApplicationTests {
 
 	@MockitoBean
 	private LegoWoodenToyCatalogDao legoWoodenToyCatalogDao;
+	@MockitoBean
+	private LegoWoodenToyBricklinkPairDao legoWoodenToyBricklinkPairDao;
 
 	@MockitoBean
 	private ItemInventoryExternalCatalogItemDao itemInventoryExternalCatalogItemDao;

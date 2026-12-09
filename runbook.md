@@ -143,6 +143,9 @@ another catalog, name the catalog, or give the entry's id:
 - The named entry becomes the item's primary catalog link.
 - `secondaryBricklinkItemNumber` is optional and only for an item identified by another catalog. It
   adds BrickLink's item for the same toy as a secondary link.
+- The search result of each wooden entry carries `bricklinkCandidates`: the BrickLink items offered for
+  it. `CONFIRMED` ones are pairs you confirmed; `NUMBER_RULE` ones are suggestions by number. Choose
+  one and send its `bricklinkItemNumber` as `secondaryBricklinkItemNumber`. Nothing is linked for you.
 - Two toys of the same kind are two items on one catalog entry: send two items with the same key.
 - An unknown entry, catalog or BrickLink item is a 400 with the reason, and nothing is stored.
 - A BrickLink number can belong to two item types: set `918-1` and gear item `918-1` are different items.
@@ -185,6 +188,30 @@ Add a custom entry first, then take the item in against it.
 - A custom entry is never changed by a capture load. If LEGO later publishes the same toy, the two entries
   exist side by side; the load report lists LEGO's new entry, and moving the item to it is your decision.
 - A key that another entry uses is a 409. One of LEGO's entries cannot be edited (409).
+
+### Saying which BrickLink item a wooden toy is
+
+BrickLink names most early wooden trains with invented keys (`pulltrain7`), so nothing finds them by
+number. Confirm the pair once; it is then offered whenever the entry is looked up.
+
+```bash
+curl -X POST "$SERVICE/api/v1/items/lego-wooden-toys/bricklink-pairs" -H "Content-Type: application/json" -d '{
+  "woodenToyKey": "335-high-speed-train-1945",
+  "bricklinkItemNumber": "pulltrain7",
+  "note": "Matched by eye"
+}'
+```
+
+- Both sides are named by their own keys, so the same request works in SANDBOX, DEV and PROD.
+- Pairs are many to many: entry 410 has `pulltrain` and `pulltrain11`; `pulltram` belongs to the three
+  412 entries. Send one request per pair.
+- `GET .../bricklink-pairs` lists every pair; `DELETE .../bricklink-pairs/{pairId}` removes one. Items
+  already taken in keep their links either way.
+- `GET .../{externalCatalogItemId}/bricklink-candidates` shows what is offered for one entry.
+- A pair whose BrickLink item is later renumbered or removed stays and reads `bricklinkNoLongerListed`.
+  The BrickLink catalog load report names it (see the lego-data-ingress runbook). Confirm the new item
+  and remove the old pair.
+- An item BrickLink no longer lists cannot be confirmed (409).
 
 ### Adding a picture from another source to an entry
 

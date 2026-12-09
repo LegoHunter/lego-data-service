@@ -1,5 +1,6 @@
 package com.vattima.lego.inventory.service.dto;
 
+import io.legohunter.data.dto.LegoWoodenToyBricklinkCandidate;
 import io.legohunter.data.dto.LegoWoodenToyCatalogItemImage;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -35,4 +36,9 @@ public class WoodenToyEntryResponse {
     private ZonedDateTime createdAt;
     private ZonedDateTime updatedAt;
     private List<LegoWoodenToyCatalogItemImage> images;
+    /**
+     * The BrickLink items offered for the entry: pairs the owner has confirmed first, then what the number
+     * rule suggests. An offer only: nothing is linked from it. Null when candidates were not looked up.
+     */
+    private List<LegoWoodenToyBricklinkCandidate> bricklinkCandidates;
 }
