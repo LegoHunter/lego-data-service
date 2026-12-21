@@ -35,6 +35,8 @@ import io.legohunter.data.dto.MarketplaceListingSyncRequest;
 import io.legohunter.data.enums.PhotoStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -468,6 +470,27 @@ class MarketplaceListingServiceImplTest {
                 .build()))
                 .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "INVENTORY_NOT_AVAILABLE",
                 "Inventory item must have inventoryStateCode AVAILABLE before creating a marketplace listing draft"));
+    }
+
+    /** HOMELAB-213: an item in one of these states is not there to sell, so no draft is created for it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"UNCONFIRMED", "NOT_BUILT", "NOT_RECEIVED", "APPLIED"})
+    void createDraftRejectsAnItemInAStateThatIsNotForSale(String inventoryStateCode) {
+        ItemInventory inventory = inventory("SELLABLE", inventoryStateCode, true);
+        when(externalServiceDao.findByServiceCode("BRICKLINK")).thenReturn(Optional.of(bricklinkService()));
+        when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory));
+        when(itemInventoryExternalCatalogItemDao.findByItemInventoryId(202)).thenReturn(Set.of(primaryBricklinkCatalogLink()));
+
+        assertThatThrownBy(() -> service.createDraft(MarketplaceListingDraftCreateRequest.builder()
+                .itemInventoryId(202)
+                .marketplaceCode("BRICKLINK")
+                .unitPrice(new BigDecimal("12.00"))
+                .currencyCode("USD")
+                .build()))
+                .isInstanceOfSatisfying(MarketplaceListingBlockedException.class, e -> assertOnlyBlocker(e, "INVENTORY_NOT_AVAILABLE",
+                "Inventory item must have inventoryStateCode AVAILABLE before creating a marketplace listing draft"));
+
+        verify(marketplaceListingDao, never()).insert(any());
     }
 
     @Test
