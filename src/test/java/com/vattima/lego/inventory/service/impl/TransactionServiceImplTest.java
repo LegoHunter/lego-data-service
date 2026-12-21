@@ -9,6 +9,7 @@ import io.legohunter.data.dao.ConditionDao;
 import io.legohunter.data.dao.ExternalCatalogItemDao;
 import io.legohunter.data.dao.ItemInventoryDao;
 import io.legohunter.data.dao.ItemInventoryExternalCatalogItemDao;
+import io.legohunter.data.dao.PriceStatusDao;
 import io.legohunter.data.dao.TransactionCostDao;
 import io.legohunter.data.dao.TransactionItemDao;
 import io.legohunter.data.dao.TransactionPlatformDao;
@@ -17,6 +18,7 @@ import io.legohunter.data.dto.Condition;
 import io.legohunter.data.dto.ExternalCatalogItem;
 import io.legohunter.data.dto.ItemInventory;
 import io.legohunter.data.dto.ItemInventoryExternalCatalogItem;
+import io.legohunter.data.dto.PriceStatus;
 import io.legohunter.data.dto.TransactionItem;
 import io.legohunter.data.dto.TransactionPlatform;
 import io.legohunter.data.dto.Transactions;
@@ -66,6 +68,9 @@ class TransactionServiceImplTest {
 
     @Mock
     private TransactionCostDao transactionCostDao;
+
+    @Mock
+    private PriceStatusDao priceStatusDao;
 
     @InjectMocks
     private TransactionServiceImpl transactionService;
@@ -120,6 +125,8 @@ class TransactionServiceImplTest {
         assertThat(itemInventory.getBoxConditionId()).isEqualTo(2);
         assertThat(itemInventory.getInstructionsConditionId()).isEqualTo(2);
         assertThat(itemInventory.getBuiltOnce()).isFalse();
+        // The request has no PRICE cost on the line: the item and the line both say that no price is known.
+        assertThat(itemInventory.getPriceStatusCode()).isEqualTo(PriceStatus.Code.UNKNOWN.code());
 
         ArgumentCaptor<ItemInventoryExternalCatalogItem> catalogLinkCaptor = ArgumentCaptor.forClass(ItemInventoryExternalCatalogItem.class);
         verify(itemInventoryExternalCatalogItemDao).insert(catalogLinkCaptor.capture());
@@ -132,6 +139,7 @@ class TransactionServiceImplTest {
         assertThat(transactionItemCaptor.getValue().getTransactionId()).isEqualTo(101L);
         assertThat(transactionItemCaptor.getValue().getItemInventoryId()).isEqualTo(202);
         assertThat(transactionItemCaptor.getValue().getTransactionTypeCode()).isEqualTo("PURCHASE");
+        assertThat(transactionItemCaptor.getValue().getPriceStatusCode()).isEqualTo(PriceStatus.Code.UNKNOWN.code());
     }
 
     @Test

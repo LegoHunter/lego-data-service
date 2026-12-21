@@ -26,6 +26,7 @@ import com.vattima.lego.inventory.service.dto.TransactionItemInventoryResponse;
 import com.vattima.lego.inventory.service.dto.TransactionItemUpdateRequest;
 import com.vattima.lego.inventory.service.exception.NotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
+import com.vattima.lego.inventory.service.validation.PriceStatusRule;
 import com.vattima.lego.inventory.service.validation.InventoryAcquisitionBusinessValidator;
 import io.legohunter.data.dao.ConditionDao;
 import io.legohunter.data.dao.ItemInventoryDao;
@@ -34,9 +35,11 @@ import io.legohunter.data.dao.ItemInventorySaleIntentDao;
 import io.legohunter.data.dao.ItemInventoryStateDao;
 import io.legohunter.data.dao.PaymentDao;
 import io.legohunter.data.dao.PaymentPlatformDao;
+import io.legohunter.data.dao.PriceStatusDao;
 import io.legohunter.data.dao.TransactionCostDao;
 import io.legohunter.data.dao.TransactionItemDao;
 import io.legohunter.data.dao.TransactionPlatformDao;
+import io.legohunter.data.dao.TransactionTypeDao;
 import io.legohunter.data.dao.TransactionsDao;
 import io.legohunter.data.dto.Condition;
 import io.legohunter.data.dto.ItemInventory;
@@ -48,6 +51,7 @@ import io.legohunter.data.dto.TransactionCost;
 import io.legohunter.data.dto.TransactionItem;
 import io.legohunter.data.dto.TransactionItemCost;
 import io.legohunter.data.dto.TransactionPlatform;
+import io.legohunter.data.dto.TransactionType;
 import io.legohunter.data.dto.Transactions;
 import io.legohunter.data.enums.CurrencyCode;
 import jakarta.validation.Valid;
@@ -98,6 +102,8 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
     private final CatalogIdentityResolver catalogIdentityResolver;
     private final ExternalCatalogItemDao externalCatalogItemDao;
     private final MarketplaceListingDao marketplaceListingDao;
+    private final PriceStatusDao priceStatusDao;
+    private final TransactionTypeDao transactionTypeDao;
 
     @Override
     @Transactional
@@ -109,13 +115,17 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         List<CatalogIdentityResolver.CatalogIdentity> identities = request.getInventoryItems().stream()
                 .map(catalogIdentityResolver::resolve)
                 .toList();
+        // The business validator has made sure that every item has a PRICE cost.
+        List<String> priceStatusCodes = request.getInventoryItems().stream()
+                .map(item -> PriceStatusRule.resolve(priceStatusDao, item.getPriceStatusCode(), true))
+                .toList();
 
         Transactions transaction = insertTransaction(request);
         transactionCostDao.setTransactionCosts(transaction.getTransactionId(), toTransactionCosts(request.getCosts()));
         paymentDao.setTransactionPayments(transaction.getTransactionId(), toPayments(request.getPayments()));
 
         for (int i = 0; i < request.getInventoryItems().size(); i++) {
-            insertAcquisitionItem(transaction, request.getInventoryItems().get(i), identities.get(i));
+            insertAcquisitionItem(transaction, request.getInventoryItems().get(i), identities.get(i), priceStatusCodes.get(i));
         }
 
         return readBackTransactionTree(transaction.getTransactionId());
@@ -260,6 +270,17 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         }
         if (request.getNotes() != null) {
             transactionItem.setNotes(request.getNotes());
+        }
+        if (request.getPriceStatusCode() != null) {
+            String priceStatusCode = PriceStatusRule.resolve(priceStatusDao, request.getPriceStatusCode(),
+                    hasPrice(transactionItemId));
+            transactionItem.setPriceStatusCode(priceStatusCode);
+            // An item with an acquisition line has the status of that line. A sale never changes the item's status.
+            if (isAcquisition(transactionItem.getTransactionTypeCode())) {
+                ItemInventory inventory = requireInventory(transactionItem.getItemInventoryId());
+                inventory.setPriceStatusCode(priceStatusCode);
+                itemInventoryDao.update(inventory);
+            }
         }
         transactionItemDao.update(transactionItem);
         return readBackTransactionTree(transactionItem.getTransactionId());
@@ -419,9 +440,15 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
         return transaction;
     }
 
+    /**
+     * The item and its acquisition line get the same price status, in the one database transaction of the
+     * intake: an item with an acquisition line has the status of that line.
+     */
     private void insertAcquisitionItem(Transactions transaction, ItemInventoryRequest itemRequest,
-                                       CatalogIdentityResolver.CatalogIdentity identity) {
-        ItemInventory inventory = itemInventoryDao.insert(toItemInventory(itemRequest));
+                                       CatalogIdentityResolver.CatalogIdentity identity, String priceStatusCode) {
+        ItemInventory newInventory = toItemInventory(itemRequest);
+        newInventory.setPriceStatusCode(priceStatusCode);
+        ItemInventory inventory = itemInventoryDao.insert(newInventory);
         itemInventoryExternalCatalogItemDao.insert(ItemInventoryExternalCatalogItem.builder()
                 .itemInventoryId(inventory.getItemInventoryId())
                 .externalCatalogItemId(identity.primary().getExternalCatalogItemId())
@@ -448,6 +475,7 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
                 .transactionTypeCode(itemRequest.getTransactionTypeCode())
                 .itemInventoryId(inventory.getItemInventoryId())
                 .notes(itemRequest.getDescription())
+                .priceStatusCode(priceStatusCode)
                 .build();
         transactionItemDao.insert(transactionItem);
         transactionCostDao.setTransactionItemCosts(transactionItem.getTransactionItemId(), toTransactionItemCosts(itemRequest.getCosts()));
@@ -704,6 +732,19 @@ public class ItemInventoryServiceImpl implements ItemInventoryService {
             throw new ValidationException("Transaction item cost type already exists for transaction item "
                     + transactionItemId + ": " + request.getCostTypeCode());
         }
+    }
+
+    private boolean hasPrice(Long transactionItemId) {
+        return transactionCostDao.findByTransactionItemId(transactionItemId).stream()
+                .anyMatch(cost -> COST_TYPE_PRICE.equals(cost.getCostTypeCode()));
+    }
+
+    /** A line that brings an item into the collection: its transaction type has a positive conversion factor. */
+    private boolean isAcquisition(String transactionTypeCode) {
+        return transactionTypeDao.findTransactionTypeByCode(transactionTypeCode)
+                .map(TransactionType::getConversionFactor)
+                .map(conversionFactor -> conversionFactor > 0)
+                .orElseThrow(() -> new ValidationException("Transaction type code was not found: " + transactionTypeCode));
     }
 
     private void validateTransactionItemHasPrice(Long transactionItemId) {

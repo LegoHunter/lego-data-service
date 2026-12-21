@@ -15,4 +15,10 @@ public class TransactionItemUpdateRequest {
     private String transactionTypeCode;
 
     private String notes;
+
+    /**
+     * How good the price of the line is: a code of the lookup table {@code price_status}. Optional; omitted
+     * leaves the status as it is. On an acquisition line the item gets the same status.
+     */
+    private String priceStatusCode;
 }

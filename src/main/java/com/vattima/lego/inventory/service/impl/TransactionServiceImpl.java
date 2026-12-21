@@ -9,6 +9,7 @@ import com.vattima.lego.inventory.service.exception.ConditionCodeNotFoundExcepti
 import com.vattima.lego.inventory.service.exception.NewOrUsedNotFoundException;
 import com.vattima.lego.inventory.service.exception.ValidationException;
 import com.vattima.lego.inventory.service.validation.CatalogIdentityResolver;
+import com.vattima.lego.inventory.service.validation.PriceStatusRule;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,6 +31,8 @@ import static io.legohunter.data.dto.ExternalService.Service.BRICKLINK;
 @Validated
 @Slf4j
 public class TransactionServiceImpl implements TransactionService {
+    private static final String COST_TYPE_PRICE = "PRICE";
+
     private final ConditionDao conditionDao;
     private final ExternalCatalogItemDao externalCatalogItemDao;
     private final ItemInventoryDao itemInventoryDao;
@@ -38,6 +41,7 @@ public class TransactionServiceImpl implements TransactionService {
     private final TransactionsDao transactionsDao;
     private final TransactionItemDao transactionItemDao;
     private final TransactionCostDao transactionCostDao;
+    private final PriceStatusDao priceStatusDao;
 
     @Override
     public AddTransactionResponse addTransaction(@Valid AddTransactionRequest addTransactionRequest) {
@@ -92,6 +96,12 @@ public class TransactionServiceImpl implements TransactionService {
 
                     // Insert ItemInventory.
                     ItemInventory itemInventory = toItemInventory(itemInventoryRequest, itemConditionId, boxConditionId, instructionsConditionId);
+                    // The item and its line get the same price status. This path does not require a PRICE cost:
+                    // a line without one has no price, and says so.
+                    boolean hasPrice = transactionItemRequest.getCosts() != null && transactionItemRequest.getCosts().stream()
+                            .anyMatch(costRequest -> COST_TYPE_PRICE.equals(costRequest.getCostTypeCode()));
+                    String priceStatusCode = PriceStatusRule.resolve(priceStatusDao, itemInventoryRequest.getPriceStatusCode(), hasPrice);
+                    itemInventory.setPriceStatusCode(priceStatusCode);
                     itemInventoryDao.insert(itemInventory);
 
                     itemInventoryExternalCatalogItemDao.insert(ItemInventoryExternalCatalogItem.builder()
@@ -106,6 +116,7 @@ public class TransactionServiceImpl implements TransactionService {
                             .itemInventoryId(itemInventory.getItemInventoryId())
                             .transactionTypeCode(transactionItemRequest.getTransactionTypeCode())
                             .notes(transactionItemRequest.getNotes())
+                            .priceStatusCode(priceStatusCode)
                             .build();
                     transactionItemDao.insert(transactionItem);
 

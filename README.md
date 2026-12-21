@@ -36,6 +36,11 @@ Phase 1 behavior:
 - Creates `transaction_item` rows.
 - Creates `transaction_cost` rows for transaction-level fees only; transaction-level costs must not use `PRICE`.
 - Creates `transaction_item_cost` rows for item-level costs; every transaction item must have one `PRICE` cost.
+- Writes a price status, which says how good the price is, on the transaction item and on the inventory item
+  alike, in the same database transaction. An item may name one in `priceStatusCode` (a code of the lookup
+  table `price_status`, such as `ESTIMATED` or `ALLOCATED`); omitted means `TRANSACTION_PRICE`. `UNKNOWN` is
+  refused, because it says that no price is stored and the intake requires one. The service does not write
+  `item_inventory.purchase_price`: the price of an item it records is the `PRICE` cost of its transaction item.
 - Creates `payment` rows.
 - Returns the persisted transaction tree, including costs, payments, transaction items, item inventory, catalog links, and item-level costs where present.
 - Explicitly defaults new acquisition inventory to `inventoryStateCode=AVAILABLE`, `saleIntentCode=KEEP`, and legacy `forSale=false`.
@@ -81,7 +86,10 @@ Phase 2 read/search/correction behavior:
 - `GET /api/v1/parties/{partyId}` returns one party with its external identities, or `404`.
 - `POST /api/v1/parties` adds a party and answers `201` with it. `partyType` (`P` person or `C` company) and a first or last name are required; `externalIdentities` is optional. It answers `409` with code `DUPLICATE_PARTY`, one error per matching party, when an existing party has the same email, the same external identity or the same name. Only the name match can be overridden, with `?allowDuplicateName=true`.
 - `PUT /api/v1/parties/{partyId}` replaces an existing party's fields and answers `200` with the party, or `404`. A field left out is cleared, except `partyType` (kept) and `externalIdentities` (not touched; when sent, it is the full set the party has afterwards, and an empty list removes them all). The same `409` duplicate rules apply against the other parties; the name is only checked when it changes.
-- `PATCH /api/v1/transaction-items/{transactionItemId}` updates transaction-item correction fields.
+- `PATCH /api/v1/transaction-items/{transactionItemId}` updates transaction-item correction fields. A
+  `priceStatusCode` in the request is written on the transaction item and, when the item was acquired by it
+  (its transaction type has a positive conversion factor), on the inventory item too. A sale line never
+  changes the item's status.
 - `POST /api/v1/transaction-items/{transactionItemId}/costs`, `PUT /api/v1/transaction-items/{transactionItemId}/costs/{transactionItemCostId}`, and `DELETE /api/v1/transaction-items/{transactionItemId}/costs/{transactionItemCostId}` add, update, or delete one item-level cost row.
 - `PATCH /api/v1/inventory/{itemInventoryId}/details` updates owned-inventory details such as box, description, active flag, new/used, completeness, sealed, built-once, and condition codes.
 - `PATCH /api/v1/inventory/{itemInventoryId}/state` updates `inventory_state_code` after validating the target state exists.

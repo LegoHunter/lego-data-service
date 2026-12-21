@@ -31,6 +31,8 @@ import io.legohunter.data.dao.ItemInventorySaleIntentDao;
 import io.legohunter.data.dao.ItemInventoryStateDao;
 import io.legohunter.data.dao.PaymentDao;
 import io.legohunter.data.dao.PaymentPlatformDao;
+import io.legohunter.data.dao.PriceStatusDao;
+import io.legohunter.data.dao.TransactionTypeDao;
 import io.legohunter.data.dao.TransactionCostDao;
 import io.legohunter.data.dao.TransactionItemDao;
 import io.legohunter.data.dao.TransactionPlatformDao;
@@ -44,6 +46,8 @@ import io.legohunter.data.dto.ItemInventorySearchCriteria;
 import io.legohunter.data.dto.ItemInventoryState;
 import io.legohunter.data.dto.Payment;
 import io.legohunter.data.dto.PaymentPlatform;
+import io.legohunter.data.dto.PriceStatus;
+import io.legohunter.data.dto.TransactionType;
 import io.legohunter.data.dto.TransactionCost;
 import io.legohunter.data.dto.TransactionItem;
 import io.legohunter.data.dto.TransactionItemCost;
@@ -93,6 +97,8 @@ class ItemInventoryServiceImplTest {
     @Mock private SeedSourceIntakeGuard seedSourceIntakeGuard;
     @Mock private ExternalCatalogItemDao externalCatalogItemDao;
     @Mock private MarketplaceListingDao marketplaceListingDao;
+    @Mock private PriceStatusDao priceStatusDao;
+    @Mock private TransactionTypeDao transactionTypeDao;
 
     @InjectMocks
     private ItemInventoryServiceImpl service;
@@ -101,6 +107,8 @@ class ItemInventoryServiceImplTest {
             ExternalCatalogItem.builder().externalCatalogItemId(42).externalServiceId(2).externalItemKey("1234-1").build(), null);
     /** What the resolver answers for every item of a request. */
     private CatalogIdentityResolver.CatalogIdentity identity = BRICKLINK_1234;
+    /** The price status the item and its line are expected to be written with. */
+    private String expectedPriceStatusCode = PriceStatus.Code.TRANSACTION_PRICE.code();
 
     @Test
     void addItemInventoryCreatesCompletePrivateAcquisitionTree() {
@@ -110,6 +118,42 @@ class ItemInventoryServiceImplTest {
 
         verify(seedSourceIntakeGuard).validate(request);
         verifyNoInteractions(itemInventorySeedSourceDao);
+    }
+
+    @Test
+    void addItemInventoryStoresTheNamedPriceStatusOnTheLineAndOnTheItem() {
+        AddItemInventoryRequest request = acquisitionRequest();
+        request.getInventoryItems().getFirst().setPriceStatusCode(PriceStatus.Code.ESTIMATED.code());
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.ESTIMATED.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.ESTIMATED.code()).build()));
+        expectedPriceStatusCode = PriceStatus.Code.ESTIMATED.code();
+
+        assertCompleteAcquisitionTree(request);
+    }
+
+    @Test
+    void addItemInventoryRejectsAPriceStatusThatIsNotKnownOrSaysNoPriceBeforeAnyWrites() {
+        AddItemInventoryRequest notKnown = acquisitionRequest();
+        notKnown.getInventoryItems().getFirst().setPriceStatusCode("KNOWN");
+        when(priceStatusDao.findByPriceStatusCode("KNOWN")).thenReturn(Optional.empty());
+        when(catalogIdentityResolver.resolve(any())).thenReturn(identity);
+
+        assertThatThrownBy(() -> service.addItemInventory(notKnown))
+                .isInstanceOf(ValidationException.class)
+                .hasMessage("Price status code was not found: KNOWN");
+
+        // The intake requires a PRICE cost on every item, so no item can be entered as UNKNOWN.
+        AddItemInventoryRequest saysNoPrice = acquisitionRequest();
+        saysNoPrice.getInventoryItems().getFirst().setPriceStatusCode(PriceStatus.Code.UNKNOWN.code());
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.UNKNOWN.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.UNKNOWN.code()).build()));
+
+        assertThatThrownBy(() -> service.addItemInventory(saysNoPrice))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageStartingWith("priceStatusCode UNKNOWN says that no price is stored");
+
+        verifyNoInteractions(transactionsDao, itemInventoryDao, itemInventoryExternalCatalogItemDao, paymentDao,
+                transactionCostDao, transactionItemDao);
     }
 
     @Test
@@ -211,6 +255,12 @@ class ItemInventoryServiceImplTest {
         assertThat(createdInventory.getActive()).isTrue();
         assertThat(createdInventory.getForSale()).isFalse();
         assertThat(createdInventory.getPurchasePrice()).isNull();
+        // The item and its acquisition line carry the same price status.
+        assertThat(createdInventory.getPriceStatusCode()).isEqualTo(expectedPriceStatusCode);
+        ArgumentCaptor<TransactionItem> lineCaptor = ArgumentCaptor.forClass(TransactionItem.class);
+        verify(transactionItemDao).insert(lineCaptor.capture());
+        assertThat(lineCaptor.getValue().getPriceStatusCode()).isEqualTo(expectedPriceStatusCode);
+        assertThat(lineCaptor.getValue().getItemInventoryId()).isEqualTo(202);
         assertThat(createdInventory.getInventoryStateCode()).isEqualTo("AVAILABLE");
         assertThat(createdInventory.getSaleIntentCode()).isEqualTo("KEEP");
         assertThat(createdInventory.getSaleIntentNote()).isEqualTo("Defaulted by acquisition intake");
@@ -886,6 +936,93 @@ class ItemInventoryServiceImplTest {
         assertThat(transactionItem.getTransactionTypeCode()).isEqualTo("R");
         assertThat(transactionItem.getNotes()).isEqualTo("replacement");
         verify(transactionItemDao).update(transactionItem);
+    }
+
+    @Test
+    void updateTransactionItemWritesANewPriceStatusOnAnAcquisitionLineAndOnItsItem() {
+        TransactionItem transactionItem = TransactionItem.builder()
+                .transactionItemId(303L)
+                .transactionId(101L)
+                .itemInventoryId(202)
+                .transactionTypeCode("P")
+                .priceStatusCode(PriceStatus.Code.UNSPLIT.code())
+                .build();
+        ItemInventory inventory = new ItemInventory();
+        inventory.setItemInventoryId(202);
+        inventory.setPriceStatusCode(PriceStatus.Code.UNSPLIT.code());
+        when(transactionItemDao.findById(303L)).thenReturn(Optional.of(transactionItem));
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.ALLOCATED.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.ALLOCATED.code()).build()));
+        when(transactionCostDao.findByTransactionItemId(303L))
+                .thenReturn(List.of(TransactionItemCost.builder().transactionItemId(303L).costTypeCode("PRICE").build()));
+        when(transactionTypeDao.findTransactionTypeByCode("P"))
+                .thenReturn(Optional.of(TransactionType.builder().transactionTypeCode("P").conversionFactor(1).build()));
+        when(itemInventoryDao.findByItemInventoryId(202)).thenReturn(Optional.of(inventory));
+        when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
+        stubEmptyReadBack(101L);
+
+        service.updateTransactionItem(303L, TransactionItemUpdateRequest.builder()
+                .priceStatusCode(PriceStatus.Code.ALLOCATED.code())
+                .build());
+
+        assertThat(transactionItem.getPriceStatusCode()).isEqualTo(PriceStatus.Code.ALLOCATED.code());
+        assertThat(transactionItem.getTransactionTypeCode()).isEqualTo("P");
+        verify(transactionItemDao).update(transactionItem);
+        assertThat(inventory.getPriceStatusCode()).isEqualTo(PriceStatus.Code.ALLOCATED.code());
+        verify(itemInventoryDao).update(inventory);
+    }
+
+    @Test
+    void updateTransactionItemLeavesTheItemAloneWhenTheLineIsASale() {
+        TransactionItem saleLine = TransactionItem.builder()
+                .transactionItemId(303L)
+                .transactionId(101L)
+                .itemInventoryId(202)
+                .transactionTypeCode("S")
+                .priceStatusCode(PriceStatus.Code.TRANSACTION_PRICE.code())
+                .build();
+        when(transactionItemDao.findById(303L)).thenReturn(Optional.of(saleLine));
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.ESTIMATED.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.ESTIMATED.code()).build()));
+        when(transactionCostDao.findByTransactionItemId(303L))
+                .thenReturn(List.of(TransactionItemCost.builder().transactionItemId(303L).costTypeCode("PRICE").build()));
+        when(transactionTypeDao.findTransactionTypeByCode("S"))
+                .thenReturn(Optional.of(TransactionType.builder().transactionTypeCode("S").conversionFactor(-1).build()));
+        when(transactionsDao.findById(101L)).thenReturn(Optional.of(Transactions.builder().transactionId(101L).build()));
+        stubEmptyReadBack(101L);
+
+        service.updateTransactionItem(303L, TransactionItemUpdateRequest.builder()
+                .priceStatusCode(PriceStatus.Code.ESTIMATED.code())
+                .build());
+
+        assertThat(saleLine.getPriceStatusCode()).isEqualTo(PriceStatus.Code.ESTIMATED.code());
+        verify(transactionItemDao).update(saleLine);
+        verifyNoInteractions(itemInventoryDao);
+    }
+
+    @Test
+    void updateTransactionItemRefusesUnknownOnALineThatHasAPriceAndWritesNothing() {
+        TransactionItem transactionItem = TransactionItem.builder()
+                .transactionItemId(303L)
+                .transactionId(101L)
+                .itemInventoryId(202)
+                .transactionTypeCode("P")
+                .priceStatusCode(PriceStatus.Code.TRANSACTION_PRICE.code())
+                .build();
+        when(transactionItemDao.findById(303L)).thenReturn(Optional.of(transactionItem));
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.UNKNOWN.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.UNKNOWN.code()).build()));
+        when(transactionCostDao.findByTransactionItemId(303L))
+                .thenReturn(List.of(TransactionItemCost.builder().transactionItemId(303L).costTypeCode("PRICE").build()));
+
+        assertThatThrownBy(() -> service.updateTransactionItem(303L, TransactionItemUpdateRequest.builder()
+                .priceStatusCode(PriceStatus.Code.UNKNOWN.code())
+                .build()))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageStartingWith("priceStatusCode UNKNOWN says that no price is stored");
+
+        verify(transactionItemDao, never()).update(any(TransactionItem.class));
+        verifyNoInteractions(itemInventoryDao);
     }
 
     @Test
