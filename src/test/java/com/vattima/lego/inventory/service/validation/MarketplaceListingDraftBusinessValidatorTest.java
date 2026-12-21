@@ -11,6 +11,8 @@ import io.legohunter.data.dto.MarketplaceListing;
 import io.legohunter.data.enums.PhotoStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -69,6 +71,27 @@ class MarketplaceListingDraftBusinessValidatorTest {
                         "INVENTORY_NOT_AVAILABLE",
                         "MISSING_MARKETPLACE_LISTING_DRAFT"
                 );
+    }
+
+    /**
+     * The states of an item that is not there to sell (HOMELAB-213): not confirmed as held, a custom model
+     * not built yet, paid for but not received, decals that are on a model. Each is refused although the
+     * item is active and its sale intent is SELLABLE, because only AVAILABLE is accepted.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"UNCONFIRMED", "NOT_BUILT", "NOT_RECEIVED", "APPLIED"})
+    void aSellableActiveItemInAStateThatIsNotForSaleIsNotAvailable(String inventoryStateCode) {
+        List<MarketplaceListingReadinessIssue> blockers = validator.hardBlockers(
+                inventory("SELLABLE", inventoryStateCode, true),
+                "BRICKLINK",
+                Set.of(primaryBricklinkCatalogLink(303)),
+                null,
+                null,
+                properties
+        );
+
+        assertThat(blockers).extracting("code")
+                .containsExactly("INVENTORY_NOT_AVAILABLE", "MISSING_MARKETPLACE_LISTING_DRAFT");
     }
 
     @Test
