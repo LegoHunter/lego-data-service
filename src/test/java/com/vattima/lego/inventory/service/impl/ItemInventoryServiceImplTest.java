@@ -108,7 +108,7 @@ class ItemInventoryServiceImplTest {
     /** What the resolver answers for every item of a request. */
     private CatalogIdentityResolver.CatalogIdentity identity = BRICKLINK_1234;
     /** The price status the item and its line are expected to be written with. */
-    private String expectedPriceStatusCode = PriceStatus.TRANSACTION_PRICE;
+    private String expectedPriceStatusCode = PriceStatus.Code.TRANSACTION_PRICE.code();
 
     @Test
     void addItemInventoryCreatesCompletePrivateAcquisitionTree() {
@@ -123,10 +123,10 @@ class ItemInventoryServiceImplTest {
     @Test
     void addItemInventoryStoresTheNamedPriceStatusOnTheLineAndOnTheItem() {
         AddItemInventoryRequest request = acquisitionRequest();
-        request.getInventoryItems().getFirst().setPriceStatusCode(PriceStatus.ESTIMATED);
-        when(priceStatusDao.findByPriceStatusCode(PriceStatus.ESTIMATED))
-                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.ESTIMATED).build()));
-        expectedPriceStatusCode = PriceStatus.ESTIMATED;
+        request.getInventoryItems().getFirst().setPriceStatusCode(PriceStatus.Code.ESTIMATED.code());
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.ESTIMATED.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.ESTIMATED.code()).build()));
+        expectedPriceStatusCode = PriceStatus.Code.ESTIMATED.code();
 
         assertCompleteAcquisitionTree(request);
     }
@@ -144,9 +144,9 @@ class ItemInventoryServiceImplTest {
 
         // The intake requires a PRICE cost on every item, so no item can be entered as UNKNOWN.
         AddItemInventoryRequest saysNoPrice = acquisitionRequest();
-        saysNoPrice.getInventoryItems().getFirst().setPriceStatusCode(PriceStatus.UNKNOWN);
-        when(priceStatusDao.findByPriceStatusCode(PriceStatus.UNKNOWN))
-                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.UNKNOWN).build()));
+        saysNoPrice.getInventoryItems().getFirst().setPriceStatusCode(PriceStatus.Code.UNKNOWN.code());
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.UNKNOWN.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.UNKNOWN.code()).build()));
 
         assertThatThrownBy(() -> service.addItemInventory(saysNoPrice))
                 .isInstanceOf(ValidationException.class)
@@ -945,14 +945,14 @@ class ItemInventoryServiceImplTest {
                 .transactionId(101L)
                 .itemInventoryId(202)
                 .transactionTypeCode("P")
-                .priceStatusCode(PriceStatus.UNSPLIT)
+                .priceStatusCode(PriceStatus.Code.UNSPLIT.code())
                 .build();
         ItemInventory inventory = new ItemInventory();
         inventory.setItemInventoryId(202);
-        inventory.setPriceStatusCode(PriceStatus.UNSPLIT);
+        inventory.setPriceStatusCode(PriceStatus.Code.UNSPLIT.code());
         when(transactionItemDao.findById(303L)).thenReturn(Optional.of(transactionItem));
-        when(priceStatusDao.findByPriceStatusCode(PriceStatus.ALLOCATED))
-                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.ALLOCATED).build()));
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.ALLOCATED.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.ALLOCATED.code()).build()));
         when(transactionCostDao.findByTransactionItemId(303L))
                 .thenReturn(List.of(TransactionItemCost.builder().transactionItemId(303L).costTypeCode("PRICE").build()));
         when(transactionTypeDao.findTransactionTypeByCode("P"))
@@ -962,13 +962,13 @@ class ItemInventoryServiceImplTest {
         stubEmptyReadBack(101L);
 
         service.updateTransactionItem(303L, TransactionItemUpdateRequest.builder()
-                .priceStatusCode(PriceStatus.ALLOCATED)
+                .priceStatusCode(PriceStatus.Code.ALLOCATED.code())
                 .build());
 
-        assertThat(transactionItem.getPriceStatusCode()).isEqualTo(PriceStatus.ALLOCATED);
+        assertThat(transactionItem.getPriceStatusCode()).isEqualTo(PriceStatus.Code.ALLOCATED.code());
         assertThat(transactionItem.getTransactionTypeCode()).isEqualTo("P");
         verify(transactionItemDao).update(transactionItem);
-        assertThat(inventory.getPriceStatusCode()).isEqualTo(PriceStatus.ALLOCATED);
+        assertThat(inventory.getPriceStatusCode()).isEqualTo(PriceStatus.Code.ALLOCATED.code());
         verify(itemInventoryDao).update(inventory);
     }
 
@@ -979,11 +979,11 @@ class ItemInventoryServiceImplTest {
                 .transactionId(101L)
                 .itemInventoryId(202)
                 .transactionTypeCode("S")
-                .priceStatusCode(PriceStatus.TRANSACTION_PRICE)
+                .priceStatusCode(PriceStatus.Code.TRANSACTION_PRICE.code())
                 .build();
         when(transactionItemDao.findById(303L)).thenReturn(Optional.of(saleLine));
-        when(priceStatusDao.findByPriceStatusCode(PriceStatus.ESTIMATED))
-                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.ESTIMATED).build()));
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.ESTIMATED.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.ESTIMATED.code()).build()));
         when(transactionCostDao.findByTransactionItemId(303L))
                 .thenReturn(List.of(TransactionItemCost.builder().transactionItemId(303L).costTypeCode("PRICE").build()));
         when(transactionTypeDao.findTransactionTypeByCode("S"))
@@ -992,10 +992,10 @@ class ItemInventoryServiceImplTest {
         stubEmptyReadBack(101L);
 
         service.updateTransactionItem(303L, TransactionItemUpdateRequest.builder()
-                .priceStatusCode(PriceStatus.ESTIMATED)
+                .priceStatusCode(PriceStatus.Code.ESTIMATED.code())
                 .build());
 
-        assertThat(saleLine.getPriceStatusCode()).isEqualTo(PriceStatus.ESTIMATED);
+        assertThat(saleLine.getPriceStatusCode()).isEqualTo(PriceStatus.Code.ESTIMATED.code());
         verify(transactionItemDao).update(saleLine);
         verifyNoInteractions(itemInventoryDao);
     }
@@ -1007,16 +1007,16 @@ class ItemInventoryServiceImplTest {
                 .transactionId(101L)
                 .itemInventoryId(202)
                 .transactionTypeCode("P")
-                .priceStatusCode(PriceStatus.TRANSACTION_PRICE)
+                .priceStatusCode(PriceStatus.Code.TRANSACTION_PRICE.code())
                 .build();
         when(transactionItemDao.findById(303L)).thenReturn(Optional.of(transactionItem));
-        when(priceStatusDao.findByPriceStatusCode(PriceStatus.UNKNOWN))
-                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.UNKNOWN).build()));
+        when(priceStatusDao.findByPriceStatusCode(PriceStatus.Code.UNKNOWN.code()))
+                .thenReturn(Optional.of(PriceStatus.builder().priceStatusCode(PriceStatus.Code.UNKNOWN.code()).build()));
         when(transactionCostDao.findByTransactionItemId(303L))
                 .thenReturn(List.of(TransactionItemCost.builder().transactionItemId(303L).costTypeCode("PRICE").build()));
 
         assertThatThrownBy(() -> service.updateTransactionItem(303L, TransactionItemUpdateRequest.builder()
-                .priceStatusCode(PriceStatus.UNKNOWN)
+                .priceStatusCode(PriceStatus.Code.UNKNOWN.code())
                 .build()))
                 .isInstanceOf(ValidationException.class)
                 .hasMessageStartingWith("priceStatusCode UNKNOWN says that no price is stored");

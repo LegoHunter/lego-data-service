@@ -9,8 +9,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -20,8 +23,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class PriceStatusRuleTest {
-    private static final Set<String> KNOWN = Set.of(PriceStatus.TRANSACTION_PRICE, PriceStatus.ALLOCATED,
-            PriceStatus.ESTIMATED, PriceStatus.CATALOG_PRICE, PriceStatus.UNKNOWN, PriceStatus.UNSPLIT);
+    /** A row of the lookup table that this build of the code does not know by name. */
+    private static final String ADDED_LATER = "APPRAISED";
+    private static final Set<String> KNOWN = Stream.concat(
+                    Arrays.stream(PriceStatus.Code.values()).map(PriceStatus.Code::code), Stream.of(ADDED_LATER))
+            .collect(Collectors.toSet());
 
     private final PriceStatusDao priceStatusDao = mock(PriceStatusDao.class);
 
@@ -41,8 +47,9 @@ class PriceStatusRuleTest {
     void noStatusNamedFollowsThePrice(String requested) {
         PriceStatusDao untouched = mock(PriceStatusDao.class);
 
-        assertThat(PriceStatusRule.resolve(untouched, requested, true)).isEqualTo(PriceStatus.TRANSACTION_PRICE);
-        assertThat(PriceStatusRule.resolve(untouched, requested, false)).isEqualTo(PriceStatus.UNKNOWN);
+        assertThat(PriceStatusRule.resolve(untouched, requested, true))
+                .isEqualTo(PriceStatus.Code.TRANSACTION_PRICE.code());
+        assertThat(PriceStatusRule.resolve(untouched, requested, false)).isEqualTo(PriceStatus.Code.UNKNOWN.code());
         verifyNoInteractions(untouched);
     }
 
@@ -54,7 +61,7 @@ class PriceStatusRuleTest {
 
     @Test
     void unknownIsRefusedOnALineThatHasAPrice() {
-        assertThatThrownBy(() -> PriceStatusRule.resolve(priceStatusDao, PriceStatus.UNKNOWN, true))
+        assertThatThrownBy(() -> PriceStatusRule.resolve(priceStatusDao, PriceStatus.Code.UNKNOWN.code(), true))
                 .isInstanceOf(ValidationException.class)
                 .hasMessageStartingWith("priceStatusCode UNKNOWN says that no price is stored");
     }
@@ -72,6 +79,16 @@ class PriceStatusRuleTest {
                 .isInstanceOf(ValidationException.class)
                 .hasMessage("priceStatusCode " + requested
                         + " describes a stored price, and this transaction item has no cost with costTypeCode PRICE");
+    }
+
+    @Test
+    void aStatusTheTableHasAndTheCodeDoesNotKnowByNameCountsAsOneThatDescribesAPrice() {
+        assertThat(PriceStatus.Code.ofCode(ADDED_LATER)).isEmpty();
+
+        assertThat(PriceStatusRule.resolve(priceStatusDao, ADDED_LATER, true)).isEqualTo(ADDED_LATER);
+        assertThatThrownBy(() -> PriceStatusRule.resolve(priceStatusDao, ADDED_LATER, false))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageStartingWith("priceStatusCode APPRAISED describes a stored price");
     }
 
     @Test

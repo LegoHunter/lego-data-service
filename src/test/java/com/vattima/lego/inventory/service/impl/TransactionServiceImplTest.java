@@ -126,7 +126,7 @@ class TransactionServiceImplTest {
         assertThat(itemInventory.getInstructionsConditionId()).isEqualTo(2);
         assertThat(itemInventory.getBuiltOnce()).isFalse();
         // The request has no PRICE cost on the line: the item and the line both say that no price is known.
-        assertThat(itemInventory.getPriceStatusCode()).isEqualTo(PriceStatus.UNKNOWN);
+        assertThat(itemInventory.getPriceStatusCode()).isEqualTo(PriceStatus.Code.UNKNOWN.code());
 
         ArgumentCaptor<ItemInventoryExternalCatalogItem> catalogLinkCaptor = ArgumentCaptor.forClass(ItemInventoryExternalCatalogItem.class);
         verify(itemInventoryExternalCatalogItemDao).insert(catalogLinkCaptor.capture());
@@ -139,7 +139,7 @@ class TransactionServiceImplTest {
         assertThat(transactionItemCaptor.getValue().getTransactionId()).isEqualTo(101L);
         assertThat(transactionItemCaptor.getValue().getItemInventoryId()).isEqualTo(202);
         assertThat(transactionItemCaptor.getValue().getTransactionTypeCode()).isEqualTo("PURCHASE");
-        assertThat(transactionItemCaptor.getValue().getPriceStatusCode()).isEqualTo(PriceStatus.UNKNOWN);
+        assertThat(transactionItemCaptor.getValue().getPriceStatusCode()).isEqualTo(PriceStatus.Code.UNKNOWN.code());
     }
 
     @Test
