@@ -95,6 +95,13 @@ public class ItemInventoryRequest {
     @UniqueCostTypeCode
     private List<@Valid CostRequest> costs;
 
+    /**
+     * How good the price of this item is: a code of the lookup table {@code price_status}, such as
+     * {@code ESTIMATED} or {@code ALLOCATED}. Optional. Omitted means {@code TRANSACTION_PRICE}, the owner's own
+     * record of the transaction. Stored on the transaction item and on the item alike.
+     */
+    private String priceStatusCode;
+
     @NotNull
     private Boolean forSale;
 

@@ -20,6 +20,8 @@ import io.legohunter.data.dao.PartyDao;
 import io.legohunter.data.dao.PartyExternalIdentityDao;
 import io.legohunter.data.dao.PaymentDao;
 import io.legohunter.data.dao.PaymentPlatformDao;
+import io.legohunter.data.dao.PriceStatusDao;
+import io.legohunter.data.dao.TransactionTypeDao;
 import io.legohunter.data.dao.TransactionCostDao;
 import io.legohunter.data.dao.TransactionItemDao;
 import io.legohunter.data.dao.TransactionPlatformDao;
@@ -107,6 +109,12 @@ class LegoDataServiceApplicationTests {
 
 	@MockitoBean
 	private PaymentPlatformDao paymentPlatformDao;
+
+	@MockitoBean
+	private PriceStatusDao priceStatusDao;
+
+	@MockitoBean
+	private TransactionTypeDao transactionTypeDao;
 
 	@MockitoBean
 	private TransactionCostDao transactionCostDao;
